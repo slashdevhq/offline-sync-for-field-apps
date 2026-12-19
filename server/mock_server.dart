@@ -22,6 +22,7 @@ class Trouble {
   int dropReply = 0; // saves, then hangs up without answering
   int errors = 0; // answers "something went wrong"
   int wifiPage = 0; // a hotel Wi-Fi page answers instead
+  int busySeconds = 0; // once: "too many requests, come back in ... seconds"
 }
 
 class MockJob {
@@ -107,7 +108,16 @@ class MockServer {
       size += piece.length;
       if (size <= biggestRequest) body.add(piece);
     }
-    if (size > biggestRequest) return _reply(request, 413, {'result': 'error'});
+    // The phone also puts the ID in a header, so even a change we can't read
+    // gets an answer it will believe.
+    final id = request.headers.value('x-change-id');
+    if (size > biggestRequest) {
+      return _reply(request, 413, {
+        'result': 'refused',
+        'id': id,
+        'why': 'Too big for the office to accept',
+      });
+    }
     // From here to the answer nothing waits, so two copies of one change
     // can't be handled at the same moment. A real server needs a database
     // transaction and a unique index on the change ID.
@@ -121,6 +131,11 @@ class MockServer {
       await request.response.close();
       return;
     }
+    if (work && trouble.busySeconds > 0) {
+      request.response.headers.set('retry-after', '${trouble.busySeconds}');
+      trouble.busySeconds = 0;
+      return _reply(request, 429, {'result': 'error'});
+    }
     if (work && trouble.errors > 0) {
       trouble.errors--;
       return _reply(request, 503, {'result': 'error'});
@@ -129,7 +144,7 @@ class MockServer {
     try {
       answer = _answer(request, body.takeBytes());
     } on Object {
-      answer = {'result': 'refused', 'why': 'Not a valid request', 'id': null};
+      answer = {'result': 'refused', 'why': 'Not a valid request', 'id': id};
     }
     if (work && trouble.slow > Duration.zero) {
       await Future<void>.delayed(trouble.slow);
@@ -225,6 +240,7 @@ class MockServer {
       return before.answer;
     }
     final job = jobs[c['job']];
+    // The change says who did the work, the login says who is sending it.
     if (c['person'] != person) return refuse('Saved by a different person');
     if (job == null || !job.crew.contains(person)) {
       return refuse('You are not on this job');
@@ -362,6 +378,7 @@ class MockServer {
     if (t['dropReply'] case final int n) trouble.dropReply = n;
     if (t['errors'] case final int n) trouble.errors = n;
     if (t['wifiPage'] case final int n) trouble.wifiPage = n;
+    if (t['busySeconds'] case final int n) trouble.busySeconds = n;
     if (t['expireLogins'] == true) expireLogins();
     if (t['someoneChanges'] case {'job': String job, 'status': String status}) {
       someoneChanges(job, status);

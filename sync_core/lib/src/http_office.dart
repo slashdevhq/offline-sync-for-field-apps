@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'models.dart';
 import 'office.dart';
@@ -28,16 +29,13 @@ class HttpOffice implements Office {
   @override
   Future<(Answer, List<Job>?)> jobs(Session session) async {
     try {
-      final reply = await _ask('GET', '/jobs', session, null);
-      if (reply['result'] == 'login') return (LoginExpired(), null);
+      final reply = await _ask('GET', '/jobs', session);
       if (reply['result'] != 'jobs') return (_notTheOffice(), null);
-      return (
-        Saved(),
-        [
-          for (final j in reply['jobs'] as List)
-            Job.fromJson((j as Map).cast<String, Object?>()),
-        ],
-      );
+      final jobs = [
+        for (final j in reply['jobs'] as List)
+          Job.fromJson((j as Map).cast<String, Object?>()),
+      ];
+      return (Saved(), jobs);
     } catch (error) {
       return (_failed(error), null);
     }
@@ -74,11 +72,7 @@ class HttpOffice implements Office {
     List<int> body,
   ) async {
     try {
-      final reply = await _ask('POST', path, session, body);
-      if (reply['result'] == 'login') return LoginExpired();
-      if (reply['result'] == 'too big') {
-        return Refused('Too big for the office to accept');
-      }
+      final reply = await _ask('POST', path, session, body, change.id);
       if (reply['id'] != change.id) return _notTheOffice();
       return switch (reply['result']) {
         // A status change without its new version isn't a full answer.
@@ -99,24 +93,29 @@ class HttpOffice implements Office {
   Future<Map<String, Object?>> _ask(
     String method,
     String path,
-    Session session,
+    Session session, [
     List<int>? body,
-  ) async {
+    String? changeId,
+  ]) async {
     HttpClientRequest? request;
-    Future<(int, String)> go() async {
+    Future<(HttpClientResponse, String)> go() async {
       final r = request = await _client.openUrl(method, _address.resolve(path));
-      r.followRedirects = false;
+      r.followRedirects = false; // never hand the login to another address
       r.headers.set('authorization', 'Bearer ${session.token}');
+      // So the office can name the change even if it can't read the rest.
+      if (changeId != null) r.headers.set('x-change-id', changeId);
       if (body != null) {
         r.contentLength = body.length;
         r.add(body);
       }
       final response = await r.close();
-      final text = await utf8.decodeStream(response);
-      return (response.statusCode, text);
+      return (
+        response,
+        await const Utf8Decoder(allowMalformed: true).bind(response).join(),
+      );
     }
 
-    final (int, String) got;
+    final (HttpClientResponse, String) got;
     try {
       got = await go().timeout(patience);
     } catch (error) {
@@ -125,20 +124,48 @@ class HttpOffice implements Office {
       // still get their turn.
       throw _NoAnswer(error, connected: request != null);
     }
-    final (code, text) = got;
-    if (code == 413) return {'result': 'too big'};
+    final (response, text) = got;
+    // These count whoever says them: a proxy in front of the office may
+    // answer without our JSON. Nothing is marked as sent or refused by them.
+    if (response.statusCode == 401) throw LoginExpired();
+    if (response.statusCode == 429 || response.statusCode == 503) {
+      final pause = _pauseAsked(response.headers);
+      if (pause != null || response.statusCode == 429) {
+        throw TryLater('The office is busy', stopAll: true, pause: pause);
+      }
+    }
     return (jsonDecode(text) as Map).cast<String, Object?>();
+  }
+
+  /// "Retry-After" is a number of seconds or a date. A date is compared with
+  /// the server's own clock, because the phone's may be wrong.
+  static Duration? _pauseAsked(HttpHeaders headers) {
+    final asked = headers.value('retry-after')?.trim();
+    if (asked == null) return null;
+    final seconds = int.tryParse(asked);
+    if (seconds != null) {
+      return seconds < 0 ? null : Duration(seconds: min(seconds, 86400));
+    }
+    try {
+      final pause = HttpDate.parse(asked)
+          .difference(HttpDate.parse(headers.value('date')!));
+      return pause.isNegative ? null : pause;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Answer _notTheOffice() =>
       TryLater('Something other than the office answered');
 
-  static Answer _failed(Object error) => error is _NoAnswer
-      ? TryLater(
-          'No answer from the office (${error.why.runtimeType})',
-          noSignal: !error.connected,
-        )
-      : _notTheOffice(); // an answer we can't read
+  static Answer _failed(Object error) => switch (error) {
+    Answer() => error,
+    _NoAnswer(:final why, :final connected) => TryLater(
+      'No answer from the office (${why.runtimeType})',
+      stopAll: !connected,
+    ),
+    _ => _notTheOffice(), // an answer we can't read
+  };
 }
 
 class _NoAnswer implements Exception {

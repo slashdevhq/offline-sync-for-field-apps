@@ -6,6 +6,7 @@ import '../sync_core/lib/sync_core.dart';
 import 'check.dart';
 import 'phone.dart';
 
+/// One test with its own phone and its own office.
 void phoneTest(String name, Future<void> Function(Phone) body) =>
     test(name, () async {
       final phone = await Phone.withJobs();
@@ -26,12 +27,12 @@ void main() {
   phoneTest('no signal: work is kept and sent in order later', (p) async {
     await p.loseSignal();
     await p.engine.addNote('DEMO-1', 'one');
-    await p.engine.setStatus('DEMO-1', 'on site');
+    await p.tap('DEMO-1', 'on site');
     await p.engine.addNote('DEMO-1', 'two');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'done');
     await p.engine.sync();
     same(p.engine.waiting.length, 4);
-    same(p.engine.statusOf('DEMO-1'), 'done');
+    same(p.engine.statusOf('DEMO-1')!.status, 'done');
     same(p.office.jobs['DEMO-1']!.status, 'assigned');
     await p.signalBack();
     await p.untilQuiet();
@@ -57,12 +58,12 @@ void main() {
     p,
   ) async {
     p.office.trouble.dropReply = 1;
-    await p.engine.setStatus('DEMO-1', 'on site');
+    await p.tap('DEMO-1', 'on site');
     await p.engine.sync();
     p.office.someoneChanges('DEMO-1', 'cancelled');
     await p.untilQuiet();
     same(p.office.jobs['DEMO-1']!.status, 'cancelled');
-    same(p.engine.statusOf('DEMO-1'), 'cancelled');
+    same(p.engine.statusOf('DEMO-1')!.status, 'cancelled');
     same(p.engine.needsYou.length, 0);
   });
 
@@ -143,8 +144,8 @@ void main() {
 
   phoneTest('two people edit one job: a person decides, "use mine"', (p) async {
     await p.loseSignal();
-    await p.engine.setStatus('DEMO-1', 'on site');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'on site');
+    await p.tap('DEMO-1', 'done');
     await p.engine.addNote('DEMO-1', 'both notes stay');
     p.office.someoneChanges('DEMO-1', 'cancelled');
     await p.signalBack();
@@ -163,12 +164,12 @@ void main() {
 
   phoneTest('two people edit one job: "use theirs"', (p) async {
     p.office.someoneChanges('DEMO-1', 'cancelled');
-    final mine = await p.engine.setStatus('DEMO-1', 'done');
+    final mine = await p.tap('DEMO-1', 'done');
     await p.untilQuiet();
     await p.engine.letGo(mine.id);
     await p.untilQuiet();
     same(p.office.jobs['DEMO-1']!.status, 'cancelled');
-    same(p.engine.statusOf('DEMO-1'), 'cancelled');
+    same(p.engine.statusOf('DEMO-1')!.status, 'cancelled');
     same(p.engine.changes.single.state, ChangeState.letGo, 'still listed');
   });
 
@@ -176,8 +177,8 @@ void main() {
     p,
   ) async {
     p.office.someoneChanges('DEMO-1', 'cancelled');
-    await p.engine.setStatus('DEMO-1', 'on site');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'on site');
+    await p.tap('DEMO-1', 'done');
     await p.untilQuiet();
     await p.engine.letGo(p.engine.needsYou.single.id);
     await p.untilQuiet();
@@ -189,9 +190,9 @@ void main() {
     p,
   ) async {
     p.office.someoneChanges('DEMO-1', 'cancelled');
-    final first = await p.engine.setStatus('DEMO-1', 'on site');
+    final first = await p.tap('DEMO-1', 'on site');
     await p.untilQuiet(); // the phone now knows the office's new version
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'done');
     await p.engine.letGo(first.id);
     await p.untilQuiet();
     same(p.office.jobs['DEMO-1']!.status, 'cancelled');
@@ -200,7 +201,7 @@ void main() {
 
   phoneTest('"use mine", but they changed it again: asks again', (p) async {
     p.office.someoneChanges('DEMO-1', 'cancelled');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'done');
     await p.untilQuiet();
     p.office.someoneChanges('DEMO-1', 'on the way');
     await p.engine.tryAgain(p.engine.needsYou.single.id);
@@ -211,7 +212,7 @@ void main() {
 
   phoneTest('both people chose the same status: nothing to decide', (p) async {
     p.office.someoneChanges('DEMO-1', 'done');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'done');
     await p.untilQuiet();
     same(p.engine.needsYou.length, 0);
     same(p.office.jobs['DEMO-1']!.version, 2);
@@ -225,7 +226,7 @@ void main() {
     p.clock = DateTime(1999); // set back 32 years while it waits to retry
     same(p.engine.nextTryIn! <= const Duration(seconds: 2), true);
     await p.engine.addNote('DEMO-1', 'second');
-    await p.engine.setStatus('DEMO-1', 'done');
+    await p.tap('DEMO-1', 'done');
     await p.restart();
     same(p.engine.changes.map((c) => c.text ?? c.status), [
       'first',
@@ -383,8 +384,17 @@ void main() {
   phoneTest('phone full: says not saved, and earlier work is fine', (p) async {
     await p.engine.addNote('DEMO-1', 'before');
     final normal = p.store.writeBytes;
-    p.store.writeBytes = (file, bytes) async {
-      await normal(file, bytes.sublist(0, bytes.length ~/ 2));
+    p.store.writeBytes = (file, bytes) {
+      normal(file, bytes.sublist(0, bytes.length ~/ 2));
+      throw const FileSystemException('No space left on device');
+    };
+    await throws<NotSaved>(() => p.engine.addNote('DEMO-1', 'no room'));
+    same(p.engine.changes.length, 1, 'the screen must not show it');
+    p.store.writeBytes = normal;
+    await p.restart();
+    same(p.store.unfinishedLine, false, 'the half line was taken out');
+    p.store.writeBytes = (file, bytes) {
+      normal(file, bytes.sublist(0, bytes.length ~/ 2));
       throw const FileSystemException('No space left on device');
     };
     await throws<NotSaved>(() => p.engine.addNote('DEMO-1', 'no room'));
@@ -416,6 +426,9 @@ void main() {
     final copy = Change.fromJson({...note.toJson(), 'person': 'sam'});
     same((await p.http.send(sam, copy)).runtimeType, Refused);
     same((await p.http.send(sam, note)).runtimeType, Refused);
+    // Dana's unsent work, arriving under Sam's login.
+    final danas = Change.fromJson({...note.toJson(), 'id': 'unsent'});
+    same((await p.http.send(sam, danas)).runtimeType, Refused);
     final dana = Session('dana', p.office.logIn('dana'));
     final notHers = Change.fromJson({
       ...note.toJson(),
@@ -472,6 +485,8 @@ Future<HttpServer> _relay(
       'authorization',
       request.headers.value('authorization') ?? '',
     );
+    final id = request.headers.value('x-change-id');
+    if (id != null) out.headers.set('x-change-id', id);
     out.contentLength = body.length;
     out.add(body);
     final answer = await out.close();

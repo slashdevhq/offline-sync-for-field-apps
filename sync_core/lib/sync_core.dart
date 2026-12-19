@@ -7,3 +7,4 @@ export 'src/models.dart';
 export 'src/office.dart';
 export 'src/store.dart';
 export 'src/sync_engine.dart';
+export 'src/sync_loop.dart';

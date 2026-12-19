@@ -56,6 +56,13 @@ class Change {
 
   ChangeState state = ChangeState.waiting;
 
+  /// Not sent yet, or waiting for the person to decide.
+  bool get isOpen =>
+      state == ChangeState.waiting || state == ChangeState.needsYou;
+
+  /// For a status change that was sent: the version the office gave it.
+  int? version;
+
   /// Why it needs a person, in words.
   String? problem;
 
@@ -109,6 +116,17 @@ class OfficeStatus {
     json['version'] as int,
     json['by'] as String,
   );
+}
+
+/// The status a screen shows. Keep it with the screen and hand it back to
+/// `setStatus`, so the office can tell what the person was looking at.
+class Seen {
+  Seen(this.status, this.version, {this.change});
+  final String status;
+  final int version;
+
+  /// Set if the status is the person's own choice, not settled yet.
+  final String? change;
 }
 
 /// A job as the office last described it.

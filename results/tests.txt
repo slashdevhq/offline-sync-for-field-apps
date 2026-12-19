@@ -27,12 +27,33 @@ ok    many taps and syncs at once: each sent once, in order
 ok    server: a person cannot use a job or ID that is not theirs
 ok    odd text arrives unchanged
 ok    plain http is refused for anything but this computer
+ok    a job page that was open when the office changed the job
+ok    a page showing your own choice, sent in the meantime: no question
+ok    the same page, but the office changed it after that: asks
+ok    a job taken away while typing: saved, and refused in the open
+ok    signal back after hours: "now" sends at once, plain sync waits
+ok    "now" during a sync that is about to fail still counts
+ok    the loop retries by itself, and stops when told
+ok    phone full after sending: waits longer each time, sent once
+ok    a busy office: everything waits as long as it asks
+ok    answers that are not about this change are not believed
+ok    a redirect is not followed, so the login stays with the office
+ok    an old login that fails does not log out the new one
+ok    photo upload that gets nowhere gives up for now
+ok    photos go last, even when they were taken first
+ok    a photo that cannot be read does not block the next one
+ok    photo that cannot be saved: says so, and leaves nothing
+ok    a photo ID cannot point outside the folder
+ok    5,000 waiting notes go out in reasonable time
 ok    killed mid-write: file cut at every possible byte
 ok    a damaged line in the middle is counted, the rest still works
 ok    two copies of the app cannot open one queue
+ok    two isolates cannot open one queue, and no work is lost
+ok    a photo is saved completely or not at all, also when killed
       (109 notes confirmed, 109 arrived, 13 repeats ignored)
 ok    killed for real, 25 times, while saving and sending
 ok    README: the demo prints what the page says
+ok    server README: the JSON is what the code sends and answers
 ok    README: the number and list of tests are right
 
-35 passed, 0 failed
+56 passed, 0 failed

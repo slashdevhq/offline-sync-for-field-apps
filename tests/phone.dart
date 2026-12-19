@@ -48,6 +48,10 @@ class Phone {
   void logIn(String person) =>
       engine.signIn(Session(person, office.logIn(person)));
 
+  /// A screen that was drawn just now, and a tap on it.
+  Future<Change> tap(String job, String status) =>
+      engine.setStatus(job, status, seen: engine.statusOf(job)!);
+
   /// Closes the app and opens it again with only what's on disk.
   Future<void> restart({String person = 'dana', bool login = true}) async {
     http.close();

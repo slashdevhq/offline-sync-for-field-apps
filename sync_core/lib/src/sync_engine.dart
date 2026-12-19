@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'crc32.dart';
 import 'models.dart';
@@ -8,18 +9,19 @@ import 'store.dart';
 
 /// Saves work on the phone first, then sends it when it can.
 ///
-/// Use one engine per phone. Every change goes through three steps:
+/// Use one engine for the whole app, background tasks included. Every change goes through three steps:
 /// saved here, sent, and then marked as sent once the office has answered.
 class SyncEngine {
   SyncEngine(
     this._store,
     this._office, {
-    required this.person,
+    required String person,
     DateTime Function()? phoneClock,
     Duration Function()? timer,
     Random? random,
     this.partSize = 64 * 1024,
-  }) : _phoneClock = phoneClock ?? DateTime.now,
+  }) : _person = person,
+       _phoneClock = phoneClock ?? DateTime.now,
        _random = random ?? Random() {
     final stopwatch = Stopwatch()..start();
     _timer = timer ?? (() => stopwatch.elapsed);
@@ -41,52 +43,76 @@ class SyncEngine {
   final Random _random;
   final int partSize;
 
-  /// The person using the phone. New work is saved under this name.
-  String person;
+  /// The person using the phone. New work is saved under this name. Only
+  /// [signIn] changes it.
+  String get person => _person;
+  String _person;
   Session? _session;
 
+  // Both are in the order the work was done. Most of the history is settled,
+  // so anything that runs often looks only at the open ones.
   final Map<String, Change> _changes = {};
+  final Map<String, Change> _open = {};
+
+  // Every job this phone has known, and which ones are on the list now.
   final Map<String, Map<String, Job>> _jobs = {};
+  final Map<String, List<String>> _listed = {};
   int _lastNumber = 0;
 
   final Map<String, _Wait> _waits = {};
-  _Wait _signal = _Wait();
+
+  /// For everything at once: no signal, a full phone or a busy office.
+  final _Wait _pause = _Wait();
+  Duration _askedPauseUntil = Duration.zero;
 
   // ---------------------------------------------------------------- reading
 
   /// This person's work, oldest first.
-  List<Change> get changes =>
-      _changes.values.where((c) => c.person == person).toList()
-        ..sort((a, b) => a.number.compareTo(b.number));
+  List<Change> get changes => [..._changes.values.where(_isMine)];
 
-  List<Change> get waiting =>
-      changes.where((c) => c.state == ChangeState.waiting).toList();
+  List<Change> get waiting => [
+    ..._open.values.where((c) => _isMine(c) && c.state == ChangeState.waiting),
+  ];
 
-  List<Change> get needsYou =>
-      changes.where((c) => c.state == ChangeState.needsYou).toList();
+  List<Change> get needsYou => [
+    ..._open.values.where((c) => _isMine(c) && c.state == ChangeState.needsYou),
+  ];
+
+  bool _isMine(Change c) => c.person == person;
 
   /// Unsent work that belongs to someone else who used this phone. It waits
   /// until they log in, and is never sent under another name.
   Set<String> get othersWithUnsentWork => {
-    for (final c in _changes.values)
-      if (c.person != person &&
-          (c.state == ChangeState.waiting || c.state == ChangeState.needsYou))
-        c.person,
+    for (final c in _open.values)
+      if (!_isMine(c)) c.person,
   };
 
-  List<Job> get jobs => [...?_jobs[person]?.values];
+  /// The office's list, plus jobs taken off it that still have open work.
+  List<Job> get jobs {
+    final known = _jobs[person] ?? const {};
+    return [
+      for (final id in {
+        ...?_listed[person],
+        ..._open.values.where(_isMine).map((c) => c.job),
+      })
+        if (known[id] case final Job job) job,
+    ];
+  }
 
   bool get needsLogin => _session == null;
 
-  /// The status to show: the person's own newest choice if it isn't settled
-  /// yet, otherwise what the office has.
-  String statusOf(String jobId) {
-    for (final c in changes.reversed) {
-      if (c.job == jobId && c.kind == ChangeKind.status && _open(c)) {
-        return c.status!;
-      }
+  /// What to show as the status: the person's own newest choice if it isn't
+  /// settled yet, otherwise what the office has. Also works for a job that
+  /// was taken off the list. Null if this person never had the job.
+  Seen? statusOf(String jobId) {
+    final own = _open.values.where(
+      (c) => _isMine(c) && c.job == jobId && c.kind == ChangeKind.status,
+    );
+    if (own.isNotEmpty) {
+      return Seen(own.last.status!, own.last.base!, change: own.last.id);
     }
-    return _job(jobId).office.status;
+    final office = _jobs[person]?[jobId]?.office;
+    return office == null ? null : Seen(office.status, office.version);
   }
 
   /// Times this change has failed since the app was opened.
@@ -97,60 +123,84 @@ class SyncEngine {
   Duration? get nextTryIn {
     if (needsLogin) return null;
     final now = _timer();
+    final all = _pauseLeft(now);
     Duration? soonest;
-    for (final c in waiting.where(_isItsTurn)) {
+    for (final c in _ready()) {
       final own = _waits[c.id]?.left(now) ?? Duration.zero;
-      final signal = _signal.left(now);
-      final left = own > signal ? own : signal;
-      if (soonest == null || left < soonest) soonest = left;
+      if (soonest == null || own < soonest) soonest = own;
+      if (soonest <= all) return all;
     }
     return soonest;
+  }
+
+  Duration _pauseLeft(Duration now) {
+    final asked = _askedPauseUntil - now;
+    final own = _pause.left(now);
+    return asked > own ? asked : own;
   }
 
   // ----------------------------------------------------------------- saving
 
   /// These finish only when the work is saved on the phone. If they throw
   /// [NotSaved], keep the text on the screen and tell the person.
+  ///
+  /// The job may have been taken off the list while the person was typing.
+  /// The work is saved anyway, and the office says what it thinks of it.
   Future<Change> addNote(String jobId, String text) async {
     if (text.trim().isEmpty) throw ArgumentError('The note is empty');
-    _job(jobId);
-    return _add(jobId, ChangeKind.note, text: text);
+    _mustBeKnown(jobId);
+    return _add(_newId(), person, jobId, ChangeKind.note, text: text);
   }
 
-  Future<Change> setStatus(String jobId, String status) async {
-    final job = _job(jobId);
-    // If an earlier choice is still open, the person hasn't seen anything
-    // newer than that one did.
-    final open = changes.where(
-      (c) => c.job == jobId && c.kind == ChangeKind.status && _open(c),
+  /// [seen] is what [statusOf] gave when the screen was drawn, not a fresh
+  /// one. If the office has changed the status since, the person is asked.
+  Future<Change> setStatus(
+    String jobId,
+    String status, {
+    required Seen seen,
+  }) async {
+    _mustBeKnown(jobId);
+    // If the screen showed the person's own choice and that has been sent
+    // since, this one comes right after it.
+    final own = _changes[seen.change];
+    return _add(
+      _newId(),
+      person,
+      jobId,
+      ChangeKind.status,
+      status: status,
+      base: own?.version ?? seen.version,
     );
-    final base = open.isEmpty ? job.office.version : open.last.base;
-    return _add(jobId, ChangeKind.status, status: status, base: base);
   }
 
   Future<Change> addPhoto(String jobId, List<int> bytes) async {
     if (bytes.isEmpty) throw ArgumentError('The photo is empty');
-    _job(jobId);
+    _mustBeKnown(jobId);
     final id = _newId();
     final who = person;
     // The photo first, then the line that points to it. The other way round,
     // a crash in between would leave a change with no photo.
     await _store.savePhoto(id, bytes);
-    return _add(
-      jobId,
-      ChangeKind.photo,
-      id: id,
-      who: who,
-      length: bytes.length,
-      crc: crc32(bytes),
-    );
+    try {
+      return await _add(
+        id,
+        who,
+        jobId,
+        ChangeKind.photo,
+        length: bytes.length,
+        crc: crc32(bytes),
+      );
+    } on NotSaved {
+      await _store.deletePhoto(id).catchError((_) {});
+      rethrow;
+    }
   }
 
   Future<Change> _add(
+    String id,
+    String who,
     String jobId,
     ChangeKind kind, {
-    String? id,
-    String? who,
     String? text,
     String? status,
     int? base,
@@ -158,10 +208,10 @@ class SyncEngine {
     int? crc,
   }) async {
     final change = Change(
-      id: id ?? _newId(),
+      id: id,
       number: ++_lastNumber,
       job: jobId,
-      person: who ?? person,
+      person: who,
       kind: kind,
       phoneTime: _phoneClock().toIso8601String(),
       text: text,
@@ -171,7 +221,13 @@ class SyncEngine {
       crc: crc,
     );
     await _record({'what': 'added', 'change': change.toJson()});
-    return _changes[change.id]!;
+    return _changes[id]!;
+  }
+
+  void _mustBeKnown(String jobId) {
+    if (!_jobs.values.any((jobs) => jobs.containsKey(jobId))) {
+      throw ArgumentError('This phone has never had a job $jobId');
+    }
   }
 
   // ---------------------------------------------------- needs your attention
@@ -213,40 +269,52 @@ class SyncEngine {
   /// After a login. Work saved while logged out goes out under this session
   /// only if the same person saved it.
   void signIn(Session session) {
-    person = session.person;
+    _person = session.person;
     _session = session;
-    _waits.clear();
-    _signal = _Wait();
+    _hurry();
   }
 
   Future<void>? _running;
   bool _askedAgain = false;
+  bool _askedNow = false;
 
-  /// Sends what it can. Safe to call at any time and as often as you like:
-  /// when the app opens, after each change, when the signal comes back, and
-  /// after [nextTryIn]. With [now], it doesn't wait for the retry timer.
+  /// Sends what it can. Safe to call at any time and as often as you like.
+  ///
+  /// Without [now], it respects the waits after a failure, and may do nothing
+  /// for up to five minutes. So use `now: true` when the app opens, when the
+  /// signal comes back and when somebody taps "Sync". `SyncLoop` does this.
   ///
   /// It can throw [NotSaved] when the phone is full. The work is still there
   /// and goes out again later with the same ID.
   Future<void> sync({bool now = false}) {
-    if (now) {
-      _waits.updateAll((_, wait) => _Wait()..tries = wait.tries);
-      _signal = _Wait()..tries = _signal.tries;
-    }
     if (_running != null) {
       _askedAgain = true;
+      _askedNow |= now;
       return _running!;
     }
+    _askedNow = now;
     return _running = _syncUntilQuiet();
+  }
+
+  void _hurry() {
+    for (final wait in _waits.values) {
+      wait.hurry();
+    }
+    _pause.hurry();
   }
 
   Future<void> _syncUntilQuiet() async {
     try {
       do {
         _askedAgain = false;
+        if (_askedNow) _hurry();
+        _askedNow = false;
         await _sendAll();
         await _fetchJobs();
       } while (_askedAgain);
+    } on NotSaved {
+      _pause.failed(_timer(), _random);
+      rethrow;
     } finally {
       // Here, and not in the caller, so no request can slip in between.
       _running = null;
@@ -269,35 +337,35 @@ class SyncEngine {
   /// shouldn't have to wait for one.
   Change? _next() {
     final now = _timer();
-    if (_signal.left(now) > Duration.zero) return null;
-    final ready = waiting.where(
-      (c) =>
-          _isItsTurn(c) &&
-          (_waits[c.id]?.left(now) ?? Duration.zero) <= Duration.zero,
-    );
+    if (_pauseLeft(now) > Duration.zero) return null;
     Change? photo;
-    for (final c in ready) {
+    for (final c in _ready()) {
+      if ((_waits[c.id]?.left(now) ?? Duration.zero) > Duration.zero) continue;
       if (c.kind != ChangeKind.photo) return c;
       photo ??= c;
     }
     return photo;
   }
 
-  /// Status changes on one job go strictly in order. Notes and photos only add
-  /// something, so one that's stuck doesn't hold up the others.
-  bool _isItsTurn(Change c) =>
-      c.kind != ChangeKind.status ||
-      !_changes.values.any(
-        (earlier) =>
-            earlier.person == c.person &&
-            earlier.job == c.job &&
-            earlier.kind == ChangeKind.status &&
-            earlier.number < c.number &&
-            _open(earlier),
-      );
+  /// This person's waiting work, oldest first. Status changes on one job go
+  /// strictly in order, so only the first open one is ready. Notes and photos
+  /// only add something, so one that's stuck doesn't hold up the others.
+  Iterable<Change> _ready() sync* {
+    final statusAhead = <String>{};
+    for (final c in _open.values) {
+      if (!_isMine(c)) continue;
+      if (c.kind == ChangeKind.status && !statusAhead.add(c.job)) continue;
+      if (c.state == ChangeState.waiting) yield c;
+    }
+  }
 
   Future<Answer> _sendPhoto(Session session, Change c) async {
-    final bytes = await _store.readPhoto(c.id);
+    Uint8List? bytes;
+    try {
+      bytes = await _store.readPhoto(c.id);
+    } catch (_) {
+      // Can't be read. The person hears about it, and the others go on.
+    }
     if (bytes == null || bytes.length != c.length || crc32(bytes) != c.crc) {
       return Refused('The photo on this phone is missing or damaged');
     }
@@ -323,7 +391,6 @@ class SyncEngine {
   }
 
   Future<void> _handle(Session session, Change c, Answer answer) async {
-    if (answer is! TryLater || !answer.noSignal) _signal = _Wait();
     switch (answer) {
       case Saved(:final version):
         _waits.remove(c.id);
@@ -344,23 +411,34 @@ class SyncEngine {
       case LoginExpired():
         // Somebody may have logged in again while this was on its way.
         if (identical(_session, session)) _session = null;
-      case TryLater(noSignal: true):
-        _signal.failed(_timer(), _random);
+      case TryLater(stopAll: true, :final pause):
+        _stopFor(pause);
+        return;
       case TryLater() || PartWay():
         (_waits[c.id] ??= _Wait()).failed(_timer(), _random);
     }
+    _pause.hurry(); // there is a connection, and saving works
+  }
+
+  /// A pause the office asks for also holds back `sync(now: true)`. It's cut
+  /// at an hour, so a mistake over there can't silence a phone for days.
+  void _stopFor(Duration? asked) {
+    if (asked == null) return _pause.failed(_timer(), _random);
+    const longest = Duration(hours: 1);
+    _askedPauseUntil = _timer() + (asked < longest ? asked : longest);
   }
 
   Future<void> _fetchJobs() async {
     final session = _session;
-    if (session == null || _signal.left(_timer()) > Duration.zero) return;
+    if (session == null || _pauseLeft(_timer()) > Duration.zero) return;
     final (answer, jobs) = await _office.jobs(session);
     if (answer is LoginExpired && identical(_session, session)) _session = null;
+    if (answer case TryLater(stopAll: true, :final pause)) _stopFor(pause);
     if (jobs == null) return;
     final list = [for (final j in jobs) j.toJson()];
     final known = [
-      for (final j in _jobs[session.person]?.values ?? const <Job>[])
-        j.toJson(),
+      for (final id in _listed[session.person] ?? const <String>[])
+        _jobs[session.person]![id]!.toJson(),
     ];
     if (jsonEncode(list) == jsonEncode(known)) return;
     await _record({'what': 'jobs', 'person': session.person, 'jobs': list});
@@ -380,6 +458,7 @@ class SyncEngine {
     if (record['what'] == 'added') {
       final added = Change.fromJson(_map(record['change']));
       _changes[added.id] = added;
+      _open[added.id] = added;
       _lastNumber = max(_lastNumber, added.number);
       return;
     }
@@ -391,6 +470,7 @@ class SyncEngine {
         c.state = ChangeState.sent;
         final version = record['version'] as int?;
         if (version != null) _statusArrived(c, version);
+        c.version = version;
       case 'stuck':
         final office = record['office'];
         c
@@ -410,11 +490,12 @@ class SyncEngine {
       case 'letGo':
         if (c.state == ChangeState.needsYou) c.state = ChangeState.letGo;
     }
+    if (!c.isOpen) _open.remove(c.id);
   }
 
   void _statusArrived(Change sent, int version) {
     // The person's next status change was made on top of this one.
-    for (final c in _changes.values) {
+    for (final c in _open.values) {
       if (c.person == sent.person &&
           c.job == sent.job &&
           c.kind == ChangeKind.status &&
@@ -429,31 +510,19 @@ class SyncEngine {
     }
   }
 
+  /// Jobs taken off the list stay known: somebody may be typing a note for
+  /// one right now.
   void _applyJobs(Map<String, Object?> record) {
     final who = record['person'] as String;
-    final old = _jobs[who] ?? {};
-    final fresh = {
-      for (final j in record['jobs'] as List)
-        (j as Map)['id'] as String: Job.fromJson(_map(j)),
-    };
-    // A job taken off the list stays while it still has unsent work.
-    for (final job in old.values) {
-      final open = _changes.values.any(
-        (c) => c.person == who && c.job == job.id && _open(c),
-      );
-      if (open) fresh.putIfAbsent(job.id, () => job);
-    }
-    _jobs[who] = fresh;
+    final jobs = [
+      for (final j in record['jobs'] as List) Job.fromJson(_map(j)),
+    ];
+    _listed[who] = [for (final job in jobs) job.id];
+    (_jobs[who] ??= {}).addAll({for (final job in jobs) job.id: job});
   }
-
-  static bool _open(Change c) =>
-      c.state == ChangeState.waiting || c.state == ChangeState.needsYou;
 
   static Map<String, Object?> _map(Object? value) =>
       (value as Map).cast<String, Object?>();
-
-  Job _job(String id) =>
-      _jobs[person]?[id] ?? (throw ArgumentError('Unknown job: $id'));
 
   static final Random _secure = Random.secure();
   static String _newId() => [
@@ -467,16 +536,23 @@ class SyncEngine {
 /// coming back into signal doesn't hit the server in the same second.
 class _Wait {
   int tries = 0;
+  int _step = 0;
   Duration _until = Duration.zero;
 
   Duration left(Duration now) => _until > now ? _until - now : Duration.zero;
 
   void failed(Duration now, Random random) {
     tries++;
-    final full = SyncEngine.firstWait * pow(2, min(tries - 1, 20)).toInt();
+    final full = SyncEngine.firstWait * pow(2, min(_step++, 20)).toInt();
     final capped = full > SyncEngine.longestWait
         ? SyncEngine.longestWait
         : full;
     _until = now + capped * (0.5 + random.nextDouble() / 2);
+  }
+
+  /// Try now, and start again with short waits.
+  void hurry() {
+    _step = 0;
+    _until = Duration.zero;
   }
 }

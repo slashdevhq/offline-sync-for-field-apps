@@ -48,10 +48,11 @@ class Refused extends Answer {
 /// The login has run out. The work is fine, the person has to log in.
 class LoginExpired extends Answer {}
 
-/// It may work later. With [noSignal] there was no connection at all,
-/// so there's no point in trying the rest now.
+/// It may work later. With [stopAll] there's no point in trying the rest now:
+/// there is no connection, or the office asked for a pause of [pause].
 class TryLater extends Answer {
-  TryLater(this.why, {this.noSignal = false});
+  TryLater(this.why, {this.stopAll = false, this.pause});
   final String why;
-  final bool noSignal;
+  final bool stopAll;
+  final Duration? pause;
 }

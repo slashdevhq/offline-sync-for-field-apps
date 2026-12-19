@@ -42,10 +42,10 @@ Future<void> main() async {
 
   say('In the basement, no signal');
   await openApp(signal: false);
-  await app.setStatus('DEMO-1', 'on site');
+  await app.setStatus('DEMO-1', 'on site', seen: app.statusOf('DEMO-1')!);
   await app.addNote('DEMO-1', 'Old valve is rusted, replaced it');
   await app.addPhoto('DEMO-1', List.generate(200000, (i) => i % 251));
-  await app.setStatus('DEMO-1', 'done');
+  await app.setStatus('DEMO-1', 'done', seen: app.statusOf('DEMO-1')!);
   await app.addNote('DEMO-4', 'Boiler needs a new pump');
   show();
 
