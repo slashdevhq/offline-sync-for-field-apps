@@ -22,13 +22,13 @@ class ScriptedOffice implements Office {
   @override
   Future<Answer> send(Session session, Change change) async {
     calls++;
-    return onSend?.call(session, change) ?? _real.send(session, change);
+    return onSend?.call(session, change) ?? await _real.send(session, change);
   }
 
   @override
   Future<Answer> startPhoto(Session session, Change change) async {
     calls++;
-    return onPhoto?.call(0) ?? _real.startPhoto(session, change);
+    return onPhoto?.call(0) ?? await _real.startPhoto(session, change);
   }
 
   @override
@@ -40,12 +40,12 @@ class ScriptedOffice implements Office {
   ) async {
     calls++;
     return onPhoto?.call(from) ??
-        _real.sendPhotoPart(session, change, from, bytes);
+        await _real.sendPhotoPart(session, change, from, bytes);
   }
 
   @override
   Future<(Answer, List<Job>?)> jobs(Session session) async =>
-      onJobs?.call() ?? _real.jobs(session);
+      onJobs?.call() ?? await _real.jobs(session);
 }
 
 /// A phone that talks to a [ScriptedOffice].
