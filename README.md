@@ -175,6 +175,8 @@ try {
   // Only now may the screen say "Saved on this phone".
 } on NotSaved {
   showWarning('Not saved. Keep this page open and free up space');
+} on NobodySignedIn {
+  showWarning('Not saved. Please sign in again');
 }
 await loop.workAdded();
 ```
@@ -189,7 +191,7 @@ await loop.workAdded();
 
 - **Remember the sign-out.** Delete the login token and the saved name, and start the engine with `person: null` next time. Otherwise a restart brings the old person back.
 - **Close all open pages,** so the next person doesn't finish a half-typed note.
-- **Tell them first if work is still waiting.** If they never come back to that phone, it never goes out. `othersWithUnsentWork` shows whose it is.
+- **Tell them first if work is still waiting.** If they never come back to that phone, it never goes out. After signing out, `waiting` is empty even if their work is still on the phone. `othersWithUnsentWork` shows whose it is, so show that too.
 
 A request that's already on its way can still arrive after signing out, under the old person's name. If a login just runs out, don't call `signOut()`: that person can go on working. Signing out doesn't hide the files: [nothing is encrypted](#what-this-code-doesnt-do).
 

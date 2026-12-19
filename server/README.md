@@ -103,7 +103,9 @@ The phone then sends the next bytes, as they are, to `POST /photos/<id>?from=655
 - **After each part,** answer `partway` with the new total.
 - **If a part doesn't start where you stopped,** ignore it and say again how much you have.
 - **After the last part,** check `crc`, a CRC-32 of the whole photo. If it doesn't match, throw the bytes away and answer 503 without `Retry-After`. The phone starts again from 0.
-- **Then check the job and the person once more,** because an upload can take hours. If it's fine, save it and answer `saved`.
+- **Then check the job and the person once more,** because an upload can take hours. If it's fine, save it and answer `saved`. If not, delete the bytes and answer `refused`, so a later try starts from 0.
+- **Never answer `partway` with the full length.** The phone has nothing left to send then, and the photo gets stuck. If `POST /photos` comes in and you already have every byte, for example after a crash, do the two checks above right away and answer `saved` or `refused`.
+- **Ignore a part that runs past `length`.** If a part comes in for a photo you already saved, give its owner the first answer again.
 - **If you don't know the upload,** answer 503 as well. The phone begins again with `POST /photos`. So you may delete half photos after a few days.
 - **Keep half photos per person.** Nobody else may add to one or ask about it. If the same ID comes back with another `length` or `crc`, refuse it.
 
