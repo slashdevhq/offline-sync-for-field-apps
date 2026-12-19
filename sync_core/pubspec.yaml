@@ -1,0 +1,7 @@
+name: sync_core
+description: A saved queue of changes for apps that have to work without signal.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.0.0
+# No packages on purpose. Everything here uses Dart's own libraries.

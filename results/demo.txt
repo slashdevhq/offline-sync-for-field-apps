@@ -1,0 +1,38 @@
+
+Morning, with signal. 3 jobs on the phone
+
+In the basement, no signal
+   DEMO-1  status "on site"   Saved on this phone
+   DEMO-1  note               Saved on this phone
+   DEMO-1  photo              Saved on this phone
+   DEMO-1  status "done"      Saved on this phone
+   DEMO-4  note               Saved on this phone
+
+The phone dies and restarts. Still no signal
+   DEMO-1  status "on site"   Saved on this phone
+   DEMO-1  note               Saved on this phone
+   DEMO-1  photo              Saved on this phone
+   DEMO-1  status "done"      Saved on this phone
+   DEMO-4  note               Saved on this phone
+
+Meanwhile the office cancels DEMO-1 and closes DEMO-4
+
+Signal is back, but the login has expired
+   login needed: true, still saved on this phone: 5
+
+Dana logs in. Two replies get lost on the way back
+   DEMO-1  status "on site"   Needs your attention: office changed this job to "cancelled" before yours arrived
+   DEMO-1  note               Sent
+   DEMO-1  photo              Sent
+   DEMO-1  status "done"      Saved on this phone
+   DEMO-4  note               Needs your attention: The office has closed this job
+
+Dana decides: the job is done after all. The closed job she lets go
+   DEMO-1  status "on site"   Sent
+   DEMO-1  note               Sent
+   DEMO-1  photo              Sent
+   DEMO-1  status "done"      Sent
+   DEMO-4  note               You let this go
+
+What the office has for DEMO-1
+   status: done, notes: 1, photos: 1, repeats ignored: 1

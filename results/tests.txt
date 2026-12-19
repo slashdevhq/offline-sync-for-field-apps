@@ -1,0 +1,38 @@
+ok    no signal: work is kept and sent in order later
+ok    reply lost after the server saved: no duplicate
+ok    status reply lost, then the office changes it: theirs stays
+ok    slow server: gives up waiting, retries, no duplicate
+ok    server errors: waits grow, then it gets through
+ok    before the wait is over, sync does not ask again
+ok    one change that keeps failing does not block the rest
+ok    one dropped connection does not block the rest
+ok    a note added while a sync is ending still goes out
+ok    two people edit one job: a person decides, "use mine"
+ok    two people edit one job: "use theirs"
+ok    "use theirs" does not let a later change overwrite them
+ok    a choice made while a question is open does not overwrite them
+ok    "use mine", but they changed it again: asks again
+ok    both people chose the same status: nothing to decide
+ok    phone clock wrong: order and retries still right
+ok    login expired while offline: work waits for the login
+ok    someone else logs in: work is not sent under their name
+ok    photo half uploaded, app closed: resumes from there
+ok    photo: last reply lost, still one photo
+ok    photo damaged on the phone: says so, sends nothing
+ok    refused for good: kept, shown, can be fixed and sent
+ok    hotel Wi-Fi page answers "200 OK": not counted as sent
+ok    a huge note, or one a firewall blocks, does not hold up others
+ok    phone full: says not saved, and earlier work is fine
+ok    many taps and syncs at once: each sent once, in order
+ok    server: a person cannot use a job or ID that is not theirs
+ok    odd text arrives unchanged
+ok    plain http is refused for anything but this computer
+ok    killed mid-write: file cut at every possible byte
+ok    a damaged line in the middle is counted, the rest still works
+ok    two copies of the app cannot open one queue
+      (109 notes confirmed, 109 arrived, 13 repeats ignored)
+ok    killed for real, 25 times, while saving and sending
+ok    README: the demo prints what the page says
+ok    README: the number and list of tests are right
+
+35 passed, 0 failed

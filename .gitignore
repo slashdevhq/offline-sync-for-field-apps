@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+.dart_tool/
+.packages
+build/
+# Queue files and photos can hold customer details
+journal.txt
+damaged.txt
+photo-*
+lock
