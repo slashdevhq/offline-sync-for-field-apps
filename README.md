@@ -289,7 +289,7 @@ Often, yes. They save a lot of work. Check how it handles each row in [the table
 
 **[Slashdev](https://slashdev.io) is an AI-first software development company.** We design and build iPhone and Android apps, and the servers behind them. One example is the [Flutter app for AIME Health](https://slashdev.io/our-portfolio/aime-health), a mental health company in the UK.
 
-Planning an app for people who work without signal? Bring your answers to [the questions above](#questions-to-settle-before-building) and **[talk to us](https://slashdev.io/contact)**.
+Planning an app for people who work without signal? Bring your answers to [the questions above](#questions-to-settle-before-building) and **[talk to us](https://slashdev.io/book)**.
 
 ---
 
