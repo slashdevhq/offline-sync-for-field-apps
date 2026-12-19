@@ -9,13 +9,14 @@ import 'store.dart';
 
 /// Saves work on the phone first, then sends it when it can.
 ///
-/// Use one engine for the whole app, background tasks included. Every change goes through three steps:
-/// saved here, sent, and then marked as sent once the office has answered.
+/// Use one engine for the whole app, background tasks included. Every change
+/// goes through three steps: saved here, sent, and then marked as sent once
+/// the office has answered.
 class SyncEngine {
   SyncEngine(
     this._store,
     this._office, {
-    required String person,
+    required String? person,
     DateTime Function()? phoneClock,
     Duration Function()? timer,
     Random? random,
@@ -43,10 +44,10 @@ class SyncEngine {
   final Random _random;
   final int partSize;
 
-  /// The person using the phone. New work is saved under this name. Only
-  /// [signIn] changes it.
-  String get person => _person;
-  String _person;
+  /// The person using the phone. New work is saved under this name. Null if
+  /// nobody is signed in. Only [signIn] and [signOut] change it.
+  String? get person => _person;
+  String? _person;
   Session? _session;
 
   // Both are in the order the work was done. Most of the history is settled,
@@ -148,8 +149,9 @@ class SyncEngine {
   /// The work is saved anyway, and the office says what it thinks of it.
   Future<Change> addNote(String jobId, String text) async {
     if (text.trim().isEmpty) throw ArgumentError('The note is empty');
+    final who = _someone();
     _mustBeKnown(jobId);
-    return _add(_newId(), person, jobId, ChangeKind.note, text: text);
+    return _add(_newId(), who, jobId, ChangeKind.note, text: text);
   }
 
   /// [seen] is what [statusOf] gave when the screen was drawn, not a fresh
@@ -159,13 +161,14 @@ class SyncEngine {
     String status, {
     required Seen seen,
   }) async {
+    final who = _someone();
     _mustBeKnown(jobId);
     // If the screen showed the person's own choice and that has been sent
     // since, this one comes right after it.
     final own = _changes[seen.change];
     return _add(
       _newId(),
-      person,
+      who,
       jobId,
       ChangeKind.status,
       status: status,
@@ -175,9 +178,9 @@ class SyncEngine {
 
   Future<Change> addPhoto(String jobId, List<int> bytes) async {
     if (bytes.isEmpty) throw ArgumentError('The photo is empty');
+    final who = _someone();
     _mustBeKnown(jobId);
     final id = _newId();
-    final who = person;
     // The photo first, then the line that points to it. The other way round,
     // a crash in between would leave a change with no photo.
     await _store.savePhoto(id, bytes);
@@ -224,6 +227,8 @@ class SyncEngine {
     return _changes[id]!;
   }
 
+  String _someone() => person ?? (throw NobodySignedIn());
+
   void _mustBeKnown(String jobId) {
     if (!_jobs.values.any((jobs) => jobs.containsKey(jobId))) {
       throw ArgumentError('This phone has never had a job $jobId');
@@ -257,6 +262,7 @@ class SyncEngine {
   }
 
   Change _mineAndStuck(String id) {
+    _someone();
     final c = _changes[id];
     if (c == null || c.person != person || c.state != ChangeState.needsYou) {
       throw StateError('This change is not waiting for $person');
@@ -272,6 +278,17 @@ class SyncEngine {
     _person = session.person;
     _session = session;
     _hurry();
+  }
+
+  /// For shared phones, when somebody hands the phone over. It sends nothing
+  /// more and takes no new work until someone signs in. Unsent work stays,
+  /// and only goes out once the person who did it signs in again.
+  ///
+  /// This isn't the same as a login that has run out. Then the person is
+  /// still there, and can go on working.
+  void signOut() {
+    _person = null;
+    _session = null;
   }
 
   Future<void>? _running;
@@ -312,7 +329,7 @@ class SyncEngine {
         await _sendAll();
         await _fetchJobs();
       } while (_askedAgain);
-    } on NotSaved {
+    } catch (_) {
       _pause.failed(_timer(), _random);
       rethrow;
     } finally {
@@ -369,6 +386,7 @@ class SyncEngine {
     if (bytes == null || bytes.length != c.length || crc32(bytes) != c.crc) {
       return Refused('The photo on this phone is missing or damaged');
     }
+    if (!identical(_session, session)) return LoginExpired();
     // Always ask the office how much it has. The phone's own idea can be out
     // of date if a reply was lost.
     var answer = await _office.startPhoto(session, c);
@@ -378,6 +396,8 @@ class SyncEngine {
       if (from <= sent || from < 0 || from >= bytes.length) {
         return TryLater('The photo upload made no progress');
       }
+      // Signed out, or somebody else signed in. Carry on another time.
+      if (!identical(_session, session)) return LoginExpired();
       sent = from;
       final to = min(from + partSize, bytes.length);
       answer = await _office.sendPhotoPart(

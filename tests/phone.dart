@@ -1,6 +1,7 @@
 // A pretend phone: the real queue, the real file storage and real HTTP to the
 // pretend office. Only the retry timer is moved by hand.
 
+import 'dart:convert';
 import 'dart:io';
 
 import '../server/mock_server.dart';
@@ -32,7 +33,7 @@ class Phone {
     return phone;
   }
 
-  Future<void> open(String person) async {
+  Future<void> open(String? person) async {
     store = await FileStore.open(folder.path);
     http = HttpOffice(Uri.parse('http://127.0.0.1:$port'), patience: patience);
     engine = SyncEngine(
@@ -53,11 +54,11 @@ class Phone {
       engine.setStatus(job, status, seen: engine.statusOf(job)!);
 
   /// Closes the app and opens it again with only what's on disk.
-  Future<void> restart({String person = 'dana', bool login = true}) async {
+  Future<void> restart({String? person = 'dana', bool login = true}) async {
     http.close();
     await store.close();
     await open(person);
-    if (login) logIn(person);
+    if (login) logIn(person!);
   }
 
   /// Nothing listens on port 1, so every connection is refused.
@@ -81,6 +82,27 @@ class Phone {
       await engine.sync();
     }
     throw 'still busy after $rounds rounds';
+  }
+
+  /// One request without the app in between, to test only the server.
+  Future<Map<String, Object?>> raw(
+    String path, [
+    Object? body,
+    String person = 'dana',
+  ]) async {
+    final client = HttpClient();
+    final request = await client.openUrl(
+      body == null ? 'GET' : 'POST',
+      Uri.parse('http://127.0.0.1:$port/$path'),
+    );
+    request.headers.set('authorization', 'Bearer ${office.logIn(person)}');
+    if (body != null) {
+      request.add(body is List<int> ? body : utf8.encode(jsonEncode(body)));
+    }
+    final answer = await request.close();
+    final json = jsonDecode(await utf8.decodeStream(answer)) as Map;
+    client.close();
+    return json.cast<String, Object?>();
   }
 
   Future<void> throwAway() async {

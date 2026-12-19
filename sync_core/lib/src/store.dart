@@ -11,11 +11,16 @@ abstract interface class Store {
 
   /// Records that were saved once and can't be read any more. Work may be
   /// lost for good, so keep telling the person, also after a restart, until
-  /// somebody calls [acknowledgeDamage].
+  /// somebody calls [acknowledgeProblems]. It counts damaged places: if a
+  /// line break is hit, one place can be two records.
   int get damagedRecords;
 
+  /// Lines that stop halfway, because the app died while writing them. The
+  /// person was never told these were saved, so it's nearly always harmless.
+  int get unfinishedRecords;
+
   /// Somebody has seen the warning. The unreadable data itself is kept.
-  Future<void> acknowledgeDamage();
+  Future<void> acknowledgeProblems();
 
   /// Adds one record, or throws [NotSaved] and leaves no trace of it.
   Future<void> append(Map<String, Object?> record);

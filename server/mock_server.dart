@@ -249,7 +249,7 @@ class MockServer {
     return null;
   }
 
-  // "base" is left out: it may change when a person picks "use mine".
+  // "base" is left out: the phone may correct it between two tries.
   static String _contents(Map<String, Object?> c) => jsonEncode([
     c['job'],
     c['kind'],
@@ -312,6 +312,7 @@ class MockServer {
         ..version += 1
         ..by = person;
     }
+    // Also if the job already had this status: both want the same.
     return _keep(person, c, {
       'result': 'saved',
       'id': id,
@@ -367,6 +368,9 @@ class MockServer {
     if (crc32(photo) != upload.change['crc']) {
       return {'result': 'later', 'id': id, 'why': 'Photo arrived damaged'};
     }
+    // The job may have been closed or given away during a long upload.
+    final late = _check(person, upload.change);
+    if (late != null) return late;
     jobs[upload.change['job']]!.photos.add(photo);
     return _keep(person, upload.change, {'result': 'saved', 'id': id});
   }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'crc32.dart';
@@ -9,6 +10,9 @@ import 'store.dart';
 /// Keeps the work in one text file that only grows: one line per record, each
 /// with a checksum in front. If the app is killed halfway through a line, the
 /// checksum shows it, and every line before it is still good.
+///
+/// Old lines are never rewritten. Unreadable ones stay where they are and are
+/// counted, so opening needs no free space, even on a full phone.
 ///
 /// The lines are small and written without `await` on purpose. A waiting write
 /// could still reach the file after its isolate was killed and another one had
@@ -25,81 +29,118 @@ class FileStore implements Store {
 
   @override
   final List<Map<String, Object?>> records = [];
+
+  int _damaged = 0, _damagedSeen = 0;
+  int _unfinished = 0, _unfinishedSeen = 0;
+
   @override
-  int damagedRecords = 0;
+  int get damagedRecords => max(0, _damaged - _damagedSeen);
+  @override
+  int get unfinishedRecords => max(0, _unfinished - _unfinishedSeen);
 
-  /// The last line was cut off while it was being written. Nobody was told it
-  /// was saved, so it's no loss. Only about this start of the app.
-  bool unfinishedLine = false;
-
-  File get _journal => File('$_folder/journal.txt');
-
-  /// Damaged lines nobody has acknowledged yet, and the ones somebody has.
-  File get _damaged => File('$_folder/damaged.txt');
-  File get _damagedSeen => File('$_folder/damaged-seen.txt');
+  /// Goes in front of the next line if the last one has no proper end.
+  List<int> _ending = const [];
+  static final _unfinishedMark = ascii.encode(' unfinished');
 
   /// Throws [AlreadyOpen] if anything else has this folder open, also another
-  /// isolate in the same app.
-  static Future<FileStore> open(String path) async {
+  /// isolate in the same app. With [wait], it keeps trying that long first:
+  /// just after a crash, the system may need a moment to free the lock.
+  static Future<FileStore> open(
+    String path, {
+    Duration wait = Duration.zero,
+  }) async {
     final folder = await Directory(path).create(recursive: true);
-    final lock = await QueueLock.take('${folder.path}/lock');
-    try {
-      return FileStore._(folder.path, lock).._load();
-    } catch (_) {
-      await lock.release();
-      rethrow;
+    final watch = Stopwatch()..start();
+    while (true) {
+      final QueueLock lock;
+      try {
+        lock = await QueueLock.take('${folder.path}/lock');
+      } on AlreadyOpen {
+        if (watch.elapsed >= wait) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        continue;
+      }
+      try {
+        return FileStore._(folder.path, lock).._load();
+      } catch (_) {
+        await lock.release();
+        rethrow;
+      }
     }
   }
 
   void _load() {
-    final bytes = _read(_journal);
-    final good = BytesBuilder();
-    final bad = <Uint8List>[];
+    final file = File('$_folder/journal.txt');
+    _file = file.openSync(mode: FileMode.append);
+    final bytes = file.readAsBytesSync();
+    _goodLength = bytes.length;
     var start = 0;
     while (start < bytes.length) {
       final newline = bytes.indexOf(10, start);
       if (newline == -1) {
-        unfinishedLine = true;
+        _loadLastLine(Uint8List.sublistView(bytes, start));
         break;
       }
-      final line = Uint8List.sublistView(bytes, start, newline);
-      final record = _decode(line);
-      if (record == null) {
-        bad.add(line);
-      } else {
-        records.add(record);
-        good.add(Uint8List.sublistView(bytes, start, newline + 1));
-      }
+      _loadLine(Uint8List.sublistView(bytes, start, newline));
       start = newline + 1;
     }
-    // First put the damaged lines aside, then clean the file. Killed in
-    // between, the same lines are found again and not counted twice.
-    final aside = _lines(_damaged);
-    if (bad.isNotEmpty) {
-      aside.addAll(bad.map(latin1.decode));
-      _replace(_damaged, latin1.encode(aside.map((l) => '$l\n').join()));
+    _file.setPositionSync(_goodLength);
+  }
+
+  void _loadLine(Uint8List line) {
+    final record = _decode(line);
+    if (record != null) {
+      _keep(record);
+    } else if (_endsWith(line, _unfinishedMark)) {
+      _unfinished++;
+    } else {
+      _damaged++;
     }
-    damagedRecords = aside.length;
-    // Without this, the next line would be glued to half a line and lost.
-    if (bad.isNotEmpty || unfinishedLine) _replace(_journal, good.toBytes());
-    _file = _journal.openSync(mode: FileMode.append);
-    _goodLength = _file.lengthSync();
+  }
+
+  /// The last line has no line break.
+  void _loadLastLine(Uint8List line) {
+    final whole = _decode(line);
+    if (whole != null) {
+      // Only the line break is missing.
+      _keep(whole);
+      _ending = const [10];
+      return;
+    }
+    final record = _decode(Uint8List.sublistView(line, 0, line.length - 1));
+    if (record != null) {
+      // The line break turned into something else. Cut that off.
+      _keep(record);
+      _file.truncateSync(--_goodLength);
+      _ending = const [10];
+      return;
+    }
+    // Most likely cut off while it was being written. Mark it, so it's still
+    // told apart from damage next time.
+    _unfinished++;
+    _ending = [..._unfinishedMark, 10];
+  }
+
+  void _keep(Map<String, Object?> record) {
+    if (record['what'] == 'problems seen') {
+      _damagedSeen = record['damaged'] as int;
+      _unfinishedSeen = record['unfinished'] as int;
+    } else {
+      records.add(record);
+    }
   }
 
   @override
-  Future<void> acknowledgeDamage() async {
-    if (_closed) throw StateError('The store is closed');
-    if (damagedRecords == 0) return;
-    final seen = _lines(_damagedSeen)..addAll(_lines(_damaged));
-    _replace(_damagedSeen, latin1.encode(seen.map((l) => '$l\n').join()));
-    _damaged.deleteSync();
-    damagedRecords = 0;
-  }
+  Future<void> acknowledgeProblems() => append({
+    'what': 'problems seen',
+    'damaged': _damaged,
+    'unfinished': _unfinished,
+  });
 
   @override
   Future<void> append(Map<String, Object?> record) async {
     if (_closed || _broken) throw NotSaved('the store is closed');
-    final line = _encode(record);
+    final line = [..._ending, ..._encode(record)];
     try {
       writeBytes(_file, line);
       _file.flushSync();
@@ -115,7 +156,8 @@ class FileStore implements Store {
       throw NotSaved('$error');
     }
     _goodLength += line.length;
-    records.add(record);
+    _ending = const [];
+    _keep(record);
   }
 
   /// Separate so a test can make the phone "run out of space".
@@ -159,16 +201,10 @@ class FileStore implements Store {
     return File('$_folder/photo-$id');
   }
 
-  static Uint8List _read(File file) =>
-      file.existsSync() ? file.readAsBytesSync() : Uint8List(0);
-
-  static Set<String> _lines(File file) =>
-      latin1.decode(_read(file)).split('\n').where((l) => l.isNotEmpty).toSet();
-
-  /// Killed at any moment, the file is either the old one or the new one.
-  static void _replace(File file, List<int> bytes) => (File(
-    '${file.path}.new',
-  )..writeAsBytesSync(bytes, flush: true)).renameSync(file.path);
+  static bool _endsWith(List<int> line, List<int> end) =>
+      line.length >= end.length &&
+      latin1.decode(line.sublist(line.length - end.length)) ==
+          latin1.decode(end);
 
   static List<int> _encode(Map<String, Object?> record) {
     final body = utf8.encode(jsonEncode(record));

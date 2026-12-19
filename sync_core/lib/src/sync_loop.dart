@@ -27,19 +27,30 @@ class SyncLoop {
 
   Future<void> _sync({required bool now}) async {
     if (_stopped) return;
+    NotSaved? problem;
     try {
       await _app.sync(now: now);
-    } on NotSaved catch (problem) {
-      onNotSaved(problem);
+    } on NotSaved catch (error) {
+      problem = error;
+    } finally {
+      // Before anything on the screen, so an error there can't stop the sync.
+      _setTimer();
     }
-    _timer?.cancel();
     if (_stopped) return;
-    onDone?.call();
-    final wait = _app.nextTryIn;
+    try {
+      if (problem != null) onNotSaved(problem);
+    } finally {
+      onDone?.call();
+    }
+  }
+
+  void _setTimer() {
+    _timer?.cancel();
+    final wait = _stopped ? null : _app.nextTryIn;
     if (wait != null) _timer = Timer(wait, workAdded);
   }
 
-  /// Call this before closing the store.
+  /// Call this before closing the store. After it, nothing is called any more.
   void stop() {
     _stopped = true;
     _timer?.cancel();

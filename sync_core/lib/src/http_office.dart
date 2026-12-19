@@ -105,6 +105,8 @@ class HttpOffice implements Office {
       // So the office can name the change even if it can't read the rest.
       if (changeId != null) r.headers.set('x-change-id', changeId);
       if (body != null) {
+        final isPart = path.contains('?'); // of a photo, so not JSON
+        r.headers.contentType = isPart ? ContentType.binary : ContentType.json;
         r.contentLength = body.length;
         r.add(body);
       }

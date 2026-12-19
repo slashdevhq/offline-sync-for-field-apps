@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -31,16 +32,20 @@ void main() {
         await Directory(path).create();
         await File('$path/journal.txt').writeAsBytes(bytes.sublist(0, cut));
         final complete = bytes.take(cut).where((b) => b == 10).length;
-        final torn = cut > 0 && bytes[cut - 1] != 10;
+        // Cut exactly before a line break: the record itself is complete.
+        final whole = cut < bytes.length && bytes[cut] == 10 ? 1 : 0;
+        final torn = cut > 0 && bytes[cut - 1] != 10 ? 1 - whole : 0;
         store = await FileStore.open(path);
-        same(store.records.length, complete, 'cut at $cut');
-        same(store.unfinishedLine, torn, 'cut at $cut');
+        same(store.records.length, complete + whole, 'cut at $cut');
+        same(store.unfinishedRecords, torn, 'cut at $cut');
         same(store.damagedRecords, 0, 'an unfinished line is no loss');
         await store.append({'n': 'new'}); // must not join the torn line
         await store.close();
         store = await FileStore.open(path);
-        same(store.records.length, complete + 1, 'cut at $cut, reopened');
-        same(store.unfinishedLine, false);
+        same(store.records.length, complete + whole + 1, '$cut, reopened');
+        same(store.records.last, {'n': 'new'});
+        same(store.unfinishedRecords, torn, 'still told apart from damage');
+        same(store.damagedRecords, 0);
         await store.close();
       }
     });
@@ -79,24 +84,115 @@ void main() {
         // It keeps saying so until somebody has seen it.
         store = await FileStore.open(folder.path);
         same(store.damagedRecords, 1, 'after a restart');
-        // As if it was killed between putting it aside and cleaning the file.
-        await store.close();
-        await file.writeAsBytes(bytes);
-        store = await FileStore.open(folder.path);
-        same(store.damagedRecords, 1, 'not counted twice');
-        await store.acknowledgeDamage();
+        await store.acknowledgeProblems();
         same(store.damagedRecords, 0);
         await store.close();
         store = await FileStore.open(folder.path);
         same(store.damagedRecords, 0);
         same(store.records.length, 2);
         await store.close();
-        final kept = await File('${folder.path}/damaged-seen.txt')
-            .readAsString();
-        same(kept.contains('"text"'), true, 'the bytes are still there');
+        final kept = await file.readAsBytes();
+        same(kept.sublist(0, bytes.length), bytes, 'the bytes are still there');
+        // New damage is news again.
+        kept[kept.length - 20] ^= 1; // the line that says "seen"
+        await file.writeAsBytes(kept);
+        store = await FileStore.open(folder.path);
+        same(store.damagedRecords, 2);
+        await store.close();
       });
     },
   );
+
+  test('last line break lost or damaged: the confirmed note stays', () async {
+    await withFolder((folder) async {
+      final file = File('${folder.path}/journal.txt');
+      for (final last in [null, 0, 11, 32, 138, 255]) {
+        if (await file.exists()) await file.delete();
+        var store = await FileStore.open(folder.path);
+        await store.append({'n': 1});
+        await store.append({'n': 2});
+        await store.close();
+        final bytes = await file.readAsBytes();
+        await file.writeAsBytes([
+          ...bytes.take(bytes.length - 1),
+          if (last != null) last,
+        ]);
+        for (var i = 3; i < 9; i += 2) {
+          store = await FileStore.open(folder.path);
+          same(store.records.map((r) => r['n']), [
+            for (var n = 1; n < i; n++) n,
+          ], 'ends with $last');
+          same([store.damagedRecords, store.unfinishedRecords], [0, 0]);
+          await store.append({'n': i});
+          await store.append({'n': i + 1});
+          await store.close();
+        }
+      }
+    });
+  });
+
+  test('a half line and a damaged line are counted apart', () async {
+    await withFolder((folder) async {
+      final file = File('${folder.path}/journal.txt');
+      await file.writeAsString('damaged\n1234abcd {"cut o');
+      for (var i = 0; i < 2; i++) {
+        final store = await FileStore.open(folder.path);
+        same([store.damagedRecords, store.unfinishedRecords], [1, 1]);
+        await store.append({'n': i});
+        await store.append({'again': i});
+        await store.close();
+      }
+      var store = await FileStore.open(folder.path);
+      await store.acknowledgeProblems();
+      await store.close();
+      store = await FileStore.open(folder.path);
+      same([store.damagedRecords, store.unfinishedRecords], [0, 0]);
+      same(store.records, [
+        {'n': 0},
+        {'again': 0},
+        {'n': 1},
+        {'again': 1},
+      ]);
+      await store.close();
+    });
+  });
+
+  test('a queue with a half line opens without writing anything', () async {
+    await withFolder((folder) async {
+      var store = await FileStore.open(folder.path);
+      await store.append({'n': 1});
+      await store.close();
+      final file = File('${folder.path}/journal.txt');
+      await file.writeAsString('1234abcd {"cut o', mode: FileMode.append);
+      final before = await file.readAsBytes();
+      Future<void> chmod(String mode) async =>
+          same((await Process.run('chmod', [mode, folder.path])).exitCode, 0);
+      await chmod('500'); // no new files, as on a full phone
+      try {
+        store = await FileStore.open(folder.path);
+        same(store.records.single, {'n': 1});
+        same(store.unfinishedRecords, 1);
+        await store.close();
+        same(await file.readAsBytes(), before);
+      } finally {
+        await chmod('700');
+      }
+    });
+  });
+
+  test('open can wait a moment for a lock that is about to be freed', () async {
+    await withFolder((folder) async {
+      final first = await FileStore.open(folder.path);
+      const short = Duration(milliseconds: 200);
+      await throws<AlreadyOpen>(() => FileStore.open(folder.path, wait: short));
+      Timer(short, first.close);
+      final second = await FileStore.open(
+        folder.path,
+        wait: const Duration(seconds: 5),
+      );
+      await second.close();
+    });
+  });
 
   test('two copies of the app cannot open one queue', () async {
     await withFolder((folder) async {
@@ -147,7 +243,7 @@ void main() {
   test('a photo is saved completely or not at all, also when killed', () async {
     await withFolder((folder) async {
       final random = Random(3);
-      for (var round = 0; round < 8; round++) {
+      for (var round = 0; round < 24; round++) {
         final child = await Process.start(Platform.resolvedExecutable, [
           _child,
           'photo',

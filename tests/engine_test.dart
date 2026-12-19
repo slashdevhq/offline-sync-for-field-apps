@@ -222,6 +222,153 @@ void main() {
     same(notes(p.office), ['by itself', 'full']);
   });
 
+  for (final full in [true, false]) {
+    final which = full ? 'onNotSaved' : 'onDone';
+    phoneTest('an error in $which does not stop the retries', (p) async {
+      p.engine = SyncEngine(p.store, p.http, person: 'dana');
+      p.logIn('dana');
+      var drawn = 0;
+      final errors = <Object>[];
+      late SyncLoop loop;
+      final normal = p.store.writeBytes;
+      await p.engine.addNote('DEMO-1', 'x');
+      if (full) {
+        p.store.writeBytes = (_, __) => throw const FileSystemException('full');
+      } else {
+        p.office.trouble.errors = 1;
+      }
+      // An app has one place for errors nobody caught. This is the test's.
+      runZonedGuarded(() {
+        loop = SyncLoop(
+          p.engine,
+          onNotSaved: (_) => throw StateError('the warning is broken'),
+          onDone: () {
+            drawn++;
+            if (!full) throw StateError('the page is broken');
+          },
+        );
+        unawaited(loop.wake());
+      }, (error, _) => errors.add(error));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      same(p.engine.waiting.length, 1);
+      same([drawn, errors.single is StateError], [1, true]);
+      p.store.writeBytes = normal;
+      await Future<void>.delayed(const Duration(milliseconds: 2000));
+      same(p.engine.waiting.length, 0, 'the timer tried again');
+      same(notes(p.office), ['x']);
+      loop.stop();
+    });
+  }
+
+  phoneTest('after stop, nothing is called any more', (p) async {
+    final office = script(p);
+    for (final full in [true, false]) {
+      final called = <String>[];
+      final loop = SyncLoop(
+        p.engine,
+        onNotSaved: (_) => called.add('onNotSaved'),
+        onDone: () => called.add('onDone'),
+      );
+      final answer = Completer<Answer>();
+      office.onSend = (_, __) => answer.future;
+      await p.engine.addNote('DEMO-1', 'x');
+      final running = loop.wake();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      loop.stop(); // while the office is still thinking
+      final normal = p.store.writeBytes;
+      if (full) {
+        p.store.writeBytes = (_, __) => throw const FileSystemException('full');
+      }
+      answer.complete(Saved());
+      await running;
+      await loop.wake();
+      same(called, []);
+      p.store.writeBytes = normal;
+      p.timer += const Duration(minutes: 5);
+    }
+  });
+
+  phoneTest('signed out: nothing goes out and no new work comes in', (p) async {
+    await p.engine.addNote('DEMO-1', 'from Dana');
+    final long = 'x' * 2001;
+    final stuck = await p.engine.addNote('DEMO-1', long);
+    await p.engine.sync();
+    await p.engine.addNote('DEMO-1', 'also from Dana');
+    final page = p.engine.statusOf('DEMO-1')!; // left open on the screen
+    p.engine.signOut();
+    for (final work in [
+      () => p.engine.addNote('DEMO-1', 'whose?'),
+      () => p.engine.setStatus('DEMO-1', 'done', seen: page),
+      () => p.engine.addPhoto('DEMO-1', photo(10)),
+      () => p.engine.tryAgain(stuck.id, text: 'short'),
+      () => p.engine.letGo(stuck.id),
+    ]) {
+      await throws<NobodySignedIn>(work);
+    }
+    await p.engine.sync(now: true);
+    same(notes(p.office), ['from Dana']);
+    same([p.engine.changes, p.engine.jobs, p.engine.nextTryIn], [[], [], null]);
+    same(p.engine.othersWithUnsentWork, {'dana'});
+
+    // Also after a restart with nobody signed in.
+    await p.restart(person: null, login: false);
+    await throws<NobodySignedIn>(() => p.engine.addNote('DEMO-1', 'whose?'));
+
+    p.logIn('sam');
+    await p.engine.addNote('DEMO-1', 'from Sam');
+    await p.untilQuiet();
+    same(notes(p.office), ['from Dana', 'from Sam']);
+    same(p.engine.othersWithUnsentWork, {'dana'});
+
+    p.engine.signOut();
+    p.logIn('dana');
+    await p.engine.tryAgain(stuck.id, text: 'short');
+    await p.untilQuiet();
+    same(
+      [
+        for (final n in p.office.jobs['DEMO-1']!.notes)
+          '${n['by']}: ${n['text']}',
+      ],
+      [
+        'dana: from Dana', 'sam: from Sam', 'dana: short', //
+        'dana: also from Dana',
+      ],
+    );
+  });
+
+  phoneTest('signed out during a photo: the rest waits for that person', (
+    p,
+  ) async {
+    final office = script(p);
+    p.engine = SyncEngine(p.store, office, person: 'dana', partSize: 100);
+    p.logIn('dana');
+    await p.engine.addPhoto('DEMO-1', photo(1000));
+    final sent = <int>[];
+    office.onPhoto = (from) {
+      sent.add(from);
+      if (sent.length == 3) p.engine.signOut();
+      return PartWay(sent.length * 100);
+    };
+    await p.engine.sync();
+    same(sent.length, 3, 'no part after signing out');
+    office.onPhoto = null;
+    p.logIn('sam');
+    await p.engine.sync(now: true);
+    same(p.office.photoBytes, 0);
+    same(p.engine.othersWithUnsentWork, {'dana'});
+    p.logIn('dana');
+    await p.engine.sync(now: true);
+    same(p.office.jobs['DEMO-1']!.photos.single, photo(1000));
+
+    // Signing out while the photo is being read: not even the first request.
+    await p.engine.addPhoto('DEMO-1', photo(500));
+    office.calls = 0;
+    final running = p.engine.sync();
+    p.engine.signOut();
+    await running;
+    same(office.calls, 0);
+  });
+
   phoneTest('phone full after sending: waits longer each time, sent once', (
     p,
   ) async {
@@ -341,6 +488,34 @@ void main() {
     await other.close(force: true);
   });
 
+  phoneTest('every request says what it is, so a server can read it', (
+    p,
+  ) async {
+    final note = await p.engine.addNote('DEMO-1', 'x');
+    final asked = <String>[];
+    final (server, _) = await answering(200, (r) {
+      asked.add(
+        '${r.method} ${r.uri} ${r.headers.contentType?.mimeType} '
+                '${r.headers.value('x-change-id')}'
+            .replaceAll(note.id, 'ID'),
+      );
+      return '';
+    });
+    final office = at(server);
+    final session = Session('dana', 't');
+    await office.jobs(session);
+    await office.send(session, note);
+    await office.startPhoto(session, note);
+    await office.sendPhotoPart(session, note, 0, [1]);
+    office.close();
+    await server.close(force: true);
+    same(asked, [
+      'GET /jobs null null',
+      'POST /changes application/json ID',
+      'POST /photos application/json ID',
+      'POST /photos/ID?from=0 application/octet-stream ID',
+    ]);
+  });
   phoneTest('an old login that fails does not log out the new one', (p) async {
     final office = script(p);
     final answer = Completer<Answer>();

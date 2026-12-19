@@ -4,16 +4,16 @@
 
 **An offline app keeps work safe by saving every change on the phone first, giving it an ID that never changes, and sending it again until the server confirms it. When two people change the same job, it keeps both versions and asks a person.** The hard part isn't working without signal. It's what happens when the signal comes back.
 
-This repo has that hard part as working code, in Dart, the language Flutter apps are written in. It's for people planning a field service app for technicians, inspectors or delivery crews, and for the developers who build it.
+This repo has that hard part as working code, in Dart, the language Flutter apps are written in. It's for people planning an app for technicians, inspectors or delivery crews, and for the developers who build it.
 
 | What's here | What it is |
 |---|---|
 | [`sync_core/`](sync_core) | The saved queue: notes, status changes and photos. No packages needed |
-| [`server/`](server) | A pretend office server that can be slow, lose replies, fail or log you out, and [the exact JSON](server/README.md) |
+| [`server/`](server) | A pretend office server that can be slow, lose replies, fail or log you out, and [the rules for your own](server/README.md) |
 | [`demo.dart`](demo.dart) | A day with bad signal, in a few seconds |
-| [`tests/`](tests) | 56 tests, most of them about ways work gets lost |
+| [`tests/`](tests) | 72 tests, most of them about ways work gets lost |
 
-**There are no app screens here,** and nothing has run on a phone. You get the part under the screens, tested on a computer.
+**There are no app screens here,** and nothing has run on a phone. This is the part under the screens, tested on a computer.
 
 **Last checked: December 19, 2026.**
 
@@ -23,7 +23,7 @@ This repo has that hard part as working code, in Dart, the language Flutter apps
 
 ## Try it
 
-You need Dart 3, which comes with [Flutter](https://docs.flutter.dev/install). There's nothing else to install, and nothing leaves your computer.
+You need Dart 3, which comes with [Flutter](https://docs.flutter.dev/install). Nothing else to install, and nothing leaves your computer.
 
 ```bash
 git clone https://github.com/slashdevhq/offline-sync-for-field-apps.git
@@ -52,11 +52,11 @@ Nothing was lost, nothing was saved twice, and the two things a computer shouldn
 
 1. **Save first.** When Dana taps Save, the change is written to a file on the phone. The screen says "Saved on this phone" only after that. If the phone is full, it says the note was *not* saved.
 2. **Give it an ID once.** Every retry uses the same ID. If the server already has that ID, it repeats its first answer and doesn't add anything.
-3. **Send until confirmed.** If it fails, the app waits 2 seconds, then 4, then 8, up to 5 minutes. When the signal comes back, it tries at once. Each wait is shortened by a random amount, so a whole crew coming out of a tunnel doesn't hit the server at once.
+3. **Send until confirmed.** If it fails, the app waits up to 2 seconds, then 4, then 8, up to 5 minutes. When the signal comes back, it tries at once.
 4. **Believe only a real answer.** "Sent" needs a reply from the server that repeats the change's ID. A hotel Wi-Fi login page doesn't count.
-5. **Ask a person when it matters.** Conflicts and refused changes go to a "Needs your attention" list. They stay there until someone decides.
+5. **Ask a person when it matters.** Conflicts and refused changes stay on a "Needs your attention" list until someone decides.
 
-**The order things are sent in:** status changes on one job go strictly in order. Notes go oldest first, but one that keeps failing doesn't hold up the others. Photos go last because they're big. Every change carries a number, so the server can always tell the real order.
+**The order things are sent in:** status changes on one job go strictly in order. Notes go oldest first, but one that keeps failing doesn't hold up the others. Photos go last because they're big.
 
 **What the screen should say:**
 
@@ -74,16 +74,17 @@ Nothing was lost, nothing was saved twice, and the two things a computer shouldn
 | What goes wrong | What a simple app does | What this one does |
 |---|---|---|
 | **The reply gets lost after the server saved** | Sends it again, and now there are two | Sends it again with the same ID. The server ignores the repeat |
-| **The app is killed halfway through saving** | The file is damaged, sometimes all of it | Each line has a checksum. Only the unfinished line is dropped, and the screen never said it was saved |
+| **The app is killed halfway through saving** | The file is damaged, sometimes all of it | Each line has a checksum. Only the unfinished line is skipped, and the screen never said it was saved |
 | **Two people change one job** | The last one wins, and nobody is told | Keeps the office's version and asks the person |
 | **The phone's clock is wrong** | Old changes overwrite new ones, or retries stop | Never uses the phone's clock to decide anything |
 | **The login expires while offline** | Deletes the queue on logout | Keeps everything and asks for a login |
 | **A different person logs in** | Sends the first person's work under the second name | Holds it until the first person logs in again |
+| **Someone hands over a shared phone** | New work is saved under the last person's name | Once signed out, it sends nothing and takes no new work until someone signs in |
 | **A photo stops halfway** | Starts again from zero, every time | Asks the server how much arrived and carries on from there |
 | **The server will never accept a change** | Tries forever, or drops it silently | Shows why, keeps the text, and lets the person fix it |
 | **One bad change is stuck** | Everything behind it waits too | The rest goes ahead, except later status changes on the same job |
 | **Wi-Fi shows a login page** | Sees "200 OK" and marks it sent | Doesn't recognise the answer, so it tries again |
-| **The phone is full** | Looks saved, but isn't | Says it's not saved, and earlier work stays readable |
+| **The phone is full** | Looks saved, but isn't | Says it's not saved. Earlier work stays readable, and the app still opens |
 | **The job is taken away while someone is typing** | Shows an error and loses the text | Saves it. The server says no, and the text is still there |
 | **A background task opens the queue too** | Both write, and saved work disappears | Refuses the second one with a clear error |
 | **A saved line gets damaged later** | Nobody notices | Warns at every start until somebody confirms they've seen it |
@@ -98,20 +99,19 @@ Nothing was lost, nothing was saved twice, and the two things a computer shouldn
 
 | Kind | Rule | Why |
 |---|---|---|
-| **Notes** | Keep all of them | Two notes don't contradict each other |
-| **Photos** | Keep all of them | Same |
+| **Notes and photos** | Keep all of them | Two notes don't contradict each other |
 | **Status, both chose the same** | Nothing to decide | They agree |
-| **Status, different** | The office's version stays until the person chooses | "Cancelled" and "done" can't both be true, and somebody may be about to send an invoice |
+| **Status, different** | The office's version stays until the person chooses | "Cancelled" and "done" can't both be true |
 
 To spot a conflict, each job has a version number that goes up when its status changes. The screen keeps the version it was drawn with, and hands it over when Dana taps. If the office has a newer one, someone got there first. **It has to be the version on the screen, not the newest one the phone knows.** Otherwise a page that's been open for ten minutes quietly overwrites what the office did in between.
 
-**Why not "last write wins"?** Android's guide calls it [a common approach for mobile apps](https://developer.android.com/topic/architecture/data-layer/offline-first), and it's fine for things like settings. It compares times that the devices attach to their changes. So a phone with the wrong clock can win when it shouldn't, and the person who loses isn't told.
+**Why not "last write wins"?** Android's guide calls it [a common approach for mobile apps](https://developer.android.com/topic/architecture/data-layer/offline-first). It compares times that the devices attach to their changes. So a phone with the wrong clock can win when it shouldn't, and the person who loses isn't told.
 
 ---
 
 ## Test results
 
-**All 56 tests passed on December 19, 2026.** The [full list](results/tests.txt) is in the repo. Run them yourself in about a minute, on a Mac or Linux:
+**All 72 tests passed on December 19, 2026.** The [full list](results/tests.txt) is in the repo. Run them yourself in about a minute, on a Mac or Linux:
 
 ```bash
 dart tests/all.dart
@@ -119,15 +119,11 @@ dart tests/all.dart
 
 | Failure | How it was tested |
 |---|---|
-| **Reply lost** | The server saves, then hangs up without answering, up to three times in a row |
 | **Killed mid-write** | The file is cut at every possible byte, then opened and used again |
 | **Killed for real** | A separate program saves and sends notes, and gets killed 25 times at random moments. Every note it had confirmed arrived exactly once |
-| **Two parts of one app, one queue** | Eight isolates, which are separate parts of one app, try to open it at the same moment, and one holds it while others try. It's freed when its owner closes, ends or is killed |
-| **Two people, one job** | Use mine, use theirs, they changed it again, both chose the same, later changes, and a page that was open all along |
-| **Wrong clock** | The clock jumps from 2031 to 1999 while a change waits to be sent again |
-| **Login expired** | Work goes on while logged out, the app restarts, then the person logs in |
-| **Photo stopped halfway** | The connection drops, the app restarts, and no part is sent twice |
-| **Refused for good** | The note is too long, or the job is closed |
+| **Two parts of one app, one queue** | Eight isolates, which are separate parts of one app, try to open it at the same moment |
+| **Shared phone** | One person signs out, also halfway through a photo. The next one signs in and works, and the first one comes back |
+| **Server rules** | Requests go straight to the pretend server, without the app in between |
 
 **Don't take our word for it: break it and run the tests again.** Three edits to try, one at a time:
 
@@ -137,11 +133,9 @@ dart tests/all.dart
 | In `sync_engine.dart`, replace `own?.version ?? seen.version` with `_jobs[person]![jobId]!.office.version` | "a job page that was open when the office changed the job" |
 | In `queue_lock.dart`, replace `!= 0) {` with `> 0) {` so the lock never says no | "two isolates cannot open one queue, and no work is lost" |
 
-**One thing isn't tested:** that each line is pushed from memory to disk (`flushSync`). Only a power cut would show the difference.
+**Speed:** in our runs, 10,000 waiting notes took about half a second to save, less than a tenth of a second to open again, and 2 to 5 seconds to send to a server on the same computer. Try `dart tests/speed.dart`.
 
-**Speed:** in our runs, 10,000 waiting notes took about half a second to save, less than a tenth of a second to open again, and 2 to 5 seconds to send. Try `dart tests/speed.dart`. That's with a server on the same computer, so it shows the app's own work and not a mobile network.
-
-**Testing and review found real mistakes in our earlier versions.** Two isolates could open one queue and destroy each other's work. A page left open could overwrite the office. A note was refused when its job had just been taken away. Each one now has a test.
+**Testing and review found real mistakes in our earlier versions.** Two isolates could destroy each other's work. A page left open could overwrite the office. A damaged line break could lose a confirmed note. Each one now has a test.
 
 ---
 
@@ -150,15 +144,17 @@ dart tests/all.dart
 **`sync_core` is plain Dart, so a Flutter app can use it by folder path. We haven't tried that yet.** You'd add four things:
 
 1. **Screens:** a job list, a job page, and the "Needs your attention" list.
-2. **A better place to save.** Swap the text file for SQLite, a small database made for phones. It's built so that [a change happens completely or not at all](https://www.sqlite.org/atomiccommit.html), even after a power cut. What it has to do is in [`store.dart`](sync_core/lib/src/store.dart), about 50 lines.
+2. **A better place to save.** Swap the text file for SQLite, a small database made for phones. There, [a change happens completely or not at all](https://www.sqlite.org/atomiccommit.html), even after a power cut. What it has to do is in [`store.dart`](sync_core/lib/src/store.dart).
 3. **The login token** in the phone's secure storage, never in the queue file.
 4. **A signal watcher** that calls `wake()` when the connection returns.
 
-The rest of a job page looks like this:
-
 ```dart
-final store = await FileStore.open(folder); // once, for the whole app
-final app = SyncEngine(store, office, person: 'dana');
+// Once, for the whole app. Why it waits: see "One queue, one owner".
+final store = await FileStore.open(folder, wait: Duration(seconds: 2));
+if (store.damagedRecords > 0) showWarning('Some saved work is damaged');
+
+// The last person signed in on this phone, or null after a sign-out.
+final app = SyncEngine(store, office, person: lastPerson);
 final loop = SyncLoop(
   app,
   onNotSaved: (problem) => showWarning('This phone is full'),
@@ -183,69 +179,68 @@ try {
 await loop.workAdded();
 ```
 
-**`wake()` and `workAdded()` aren't the same.** After failures, `workAdded()` respects the wait, which can be five minutes. `wake()` tries now. [`SyncLoop`](sync_core/lib/src/sync_loop.dart) also sets the timer for the next try. When the app starts, check `store.damagedRecords` and show a warning if it isn't 0.
+**`wake()` and `workAdded()` aren't the same.** After failures, `workAdded()` respects the wait, which can be five minutes. `wake()` tries now. [`SyncLoop`](sync_core/lib/src/sync_loop.dart) also sets the timer for the next try.
+
+**`damagedRecords` and `unfinishedRecords` aren't the same either.** The first counts work that was saved and can't be read any more, so warn the person. The second counts lines cut off because the app died while saving. The screen never said those were saved, so it's nearly always harmless. Both stay until you call `acknowledgeProblems()`. The unreadable bytes are kept.
+
+### Phones that people share
+
+**Call `app.signOut()` when somebody hands the phone over.** Nothing more is sent, and saving new work gives a `NobodySignedIn` error until someone signs in. The old person's unsent work stays on the phone and goes out only after they sign in again, under their own login. Three things are up to you:
+
+- **Remember the sign-out.** Delete the login token and the saved name, and start the engine with `person: null` next time. Otherwise a restart brings the old person back.
+- **Close all open pages,** so the next person doesn't finish a half-typed note.
+- **Tell them first if work is still waiting.** If they never come back to that phone, it never goes out. `othersWithUnsentWork` shows whose it is.
+
+A request that's already on its way can still arrive after signing out, under the old person's name. If a login just runs out, don't call `signOut()`: that person can go on working. Signing out doesn't hide the files: [nothing is encrypted](#what-this-code-doesnt-do).
 
 ### One queue, one owner
 
-**Open the queue in one place only, and watch out for background tasks.** Flutter runs background code in [a separate isolate](https://docs.flutter.dev/packages-and-plugins/background-processes), which is a part of the app with its own memory. If that code opened the same queue, the two would overwrite each other.
+**Open the queue in one place only, and watch out for background tasks.** Flutter runs background code in [a separate isolate](https://docs.flutter.dev/packages-and-plugins/background-processes), a part of the app with its own memory. Two of them in one queue would overwrite each other, so the second one gets an `AlreadyOpen` error. A background task should then stop and leave the work to the app. Close the store when you're done with it.
 
-So the second one gets an `AlreadyOpen` error. A background task should then stop and leave the work to the app. Close the store when you're done with it: until then nobody else gets in. The lock comes from the operating system, which frees it when the app dies. That holds as long as nobody deletes the file called `lock`. We tested it on a Mac, not on phones or Windows. If you switch to SQLite, keep this rule: the app should still have only one `SyncEngine`.
+**After a crash, the lock can stay taken for a moment.** So let the app try again briefly at startup, as above, with `wait: Duration(seconds: 2)`. If it still fails, something else really has the queue open. Say so, and never delete the file called `lock`: that would let two in.
+
+We tested the lock on a Mac, not on phones or Windows. If you switch to SQLite, keep this rule: the app should still have only one `SyncEngine`.
 
 ### Don't promise "it syncs in the background"
 
 **Phones decide when a closed app may run, so treat background sync as a bonus.**
 
-- **iPhone:** for background refresh, Apple says [the system decides the best time and gives the app up to 30 seconds](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app). For uploads that take longer, it points to a separate tool, URLSession.
-- **Android:** the system can [end an app it no longer needs at any time](https://developer.android.com/guide/components/activities/process-lifecycle) to free memory. Google's [WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent) is made for work that must survive that, and a restart.
+- **iPhone:** for background refresh, Apple says [the system decides the best time and gives the app up to 30 seconds](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app).
+- **Android:** the system can [end an app it no longer needs at any time](https://developer.android.com/guide/components/activities/process-lifecycle). Google's [WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent) is made for work that must survive that.
 
 So show a count of unsent work where the crew can see it, and teach one habit: open the app before you drive home.
 
-Flutter's own guide to [offline-first apps](https://docs.flutter.dev/app-architecture/design-patterns/offline-first) is a good next read.
+Good next read: Flutter's guide to [offline-first apps](https://docs.flutter.dev/app-architecture/design-patterns/offline-first).
 
 ---
 
 ## What your server has to do
 
-**Half of "no lost work" is on the server.** An app can't prevent duplicates alone.
+**Half of "no lost work" is on the server.** An app can't prevent duplicates alone. These rules matter most:
 
-- **Remember every change ID, and the answer it gave.** Save both in the same database transaction as the change itself, with a rule that an ID can only exist once.
-- **Check that a repeated ID is the same change from the same person.** Otherwise refuse it.
-- **Answer differently for "try later", "log in again", "someone changed this" and "never".** One general error for everything leaves the app guessing.
-- **Keep a version number per job,** and compare it when a status arrives.
-- **Compare the person in the change with the login.** If they differ, refuse it. On a shared phone, that stops one person's work being saved under another's name.
-- **Use its own clock** for the official time. Store the phone's time next to it, as information.
-- **Check that the person is on that job,** for every change. The app's own checks don't protect you.
-- **Say how much of a photo it has,** so an upload can carry on.
+- **Remember the ID of every saved change, and the answer you gave.** Save them in the same database transaction as the change itself. If the ID comes again, send the same answer.
+- **Remember only `saved` answers.** After a conflict or a refusal, the same ID may come back with a new `base` or a new `text`. That's a fresh try. A server that remembers the first "no" makes "use mine" impossible.
+- **Check that a repeated ID is the same change from the same person,** and leave `base` out of that check. If it isn't the same, refuse it.
+- **If the job already has the requested status, answer `saved`** with the current version. Otherwise compare versions, and answer `conflict` if they differ.
+- **Compare the person in the change with the login,** and check that they're on that job. The app's own checks don't protect you.
+- **Use your own clock** for the official time. Store the phone's time next to it, as information.
 
-The [exact JSON for every request and answer](server/README.md) is next to the pretend server.
-
-### Make trouble yourself
-
-Start the pretend server with `dart server/mock_server.dart`, then switch trouble on from another window:
-
-```bash
-curl -d '{"dropReply": 2}' http://localhost:8090/trouble
-curl -d '{"expireLogins": true}' http://localhost:8090/trouble
-curl -d '{"someoneChanges": {"job": "DEMO-1", "status": "cancelled"}}' http://localhost:8090/trouble
-```
-
-There's also `slowMs`, `errors`, `busySeconds` and `wifiPage`. It only answers your own computer, has no passwords, and forgets everything when it stops.
+**Building the server? Read [the full rules and the exact JSON](server/README.md).** It also covers photos, errors, and how to switch on trouble in the pretend server.
 
 ---
 
 ## Questions to settle before building
 
-Ask these before anyone writes code. They change the price more than the number of screens does.
+Ask these before anyone writes code. The answers change how much work it is.
 
-- [ ] What must work without signal, and what may wait? A list helps: see jobs, add notes, take photos, get a signature, take payment
+- [ ] What must work without signal, and what may wait? Think of notes, photos, signatures and payments
 - [ ] How long can someone be offline: an hour, a shift, a week?
-- [ ] How many jobs and photos have to fit on the phone?
 - [ ] Who may change the same job at the same time, and who wins for each field?
 - [ ] Who looks at "Needs your attention", and how fast?
 - [ ] What happens if a job is cancelled or given to someone else while the phone is offline?
 - [ ] Do people share phones? Whose unsent work may the next person see?
 - [ ] What if a phone is lost with unsent work on it, or someone leaves the company?
-- [ ] Can photos shrink before sending? Do you need the location and time inside them?
+- [ ] How many photos have to fit on the phone, and can they shrink before sending?
 - [ ] Which system has the final say: the app, your CRM or your accounting software?
 - [ ] How will someone in the office notice a phone that hasn't sent anything for two days?
 
@@ -255,11 +250,10 @@ Ask these before anyone writes code. They change the price more than the number 
 
 ## When you don't need offline
 
-**Skip it if your crew nearly always has signal and a failed save only costs a minute.** Offline work adds conflicts, a queue and many more tests.
+**Skip it if your crew nearly always has signal and a failed save only costs a minute.**
 
 | Your situation | Start with |
 |---|---|
-| Office staff on Wi-Fi | A normal web app |
 | Crews with a weak spot now and then | A normal app that keeps the form filled in and offers "Try again" |
 | People only need to read things on site | Download today's jobs. Reading offline is far simpler than writing |
 | Basements, rural roads, plant rooms, ships | Offline-first, like here |
@@ -273,21 +267,17 @@ Also look at ready-made field service products first. If one fits how you work, 
 
 - **Nothing is encrypted.** Notes, addresses and photos are readable in the app's folder.
 - **No screens, camera or background sync.** Nothing has run on a phone, so we don't know how it behaves on one.
-- **A power cut is a smaller promise than a killed app.** Apple warns that a normal file save [may not survive a power loss or system crash](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html), because the disk can still be holding it. We tested killed apps, not power cuts.
+- **A power cut is a smaller promise than a killed app.** Apple warns that a normal file save [may not survive a power loss or system crash](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html), because the disk can still be holding it. We tested killed apps, not power cuts, so no test shows that each line really reaches the disk.
 - **It can't save what's only on the screen.** Words typed but not saved are lost if the app dies. Save drafts as people type.
 - **A lost or wiped phone loses its unsent work.** So does deleting the app.
-- **The file only grows,** and sent photos stay on the phone. A real app needs to clean up work that's been confirmed. If the app dies while saving a photo, that photo's file can stay behind too.
-- **Saving a line pauses the app for a moment.** It's done in one go, so nothing can slip in between. We haven't measured it on a phone.
+- **The file only grows,** and sent photos stay on the phone. A real app needs to clean up confirmed work, and photo files left behind when the app died while saving one.
 - **Two taps make two notes.** The ID stops repeats by the app, not by the thumb. Turn the button off while it saves.
-- **A change that keeps failing without a clear "no" is tried forever,** at most every five minutes. The app can show how often it has tried, but nobody is warned.
+- **A change that keeps failing without a clear "no" is tried forever,** at most every five minutes. Nobody is warned.
 - **Whole photos are held in memory.** Fine for photos, not for video.
-- **Checksums find accidents, not tampering.**
-- **If a saved line is damaged later, that change can be lost for good.** `damagedRecords` says so at every start, until you call `acknowledgeDamage()`. The unreadable bytes are kept.
+- **If a saved line is damaged later, that change can be lost for good.** The app can only warn about it. The checksums find accidents, not tampering.
 - **It's a teaching example.** Have an engineer review and adapt it before a crew depends on it.
 
-### Packages
-
-**None.** Everything uses Dart's own libraries, and the tests have their own tiny runner. An app built on this would need a few, at least for SQLite, the camera and secure storage.
+**Packages: none.** An app built on this would need a few, at least for SQLite, the camera and secure storage.
 
 ---
 
@@ -300,16 +290,10 @@ It writes each change to the phone before anything else, sends it with an ID tha
 A software company or developer with mobile and server experience, because the safety depends on both sides. Ask to see a test where the reply is lost and one where two people change the same job. Slashdev builds apps like this too.
 
 **Can Flutter apps work offline?**
-Yes. Flutter apps can save files and databases on the phone like any other app. Flutter doesn't sync them for you, so you build that or use a product for it.
+Yes. Flutter apps can save files and databases on the phone like any other app. Syncing is up to you: build it, or use a product.
 
 **How do I stop duplicate records when an app retries?**
-Create the ID on the phone when the person taps Save, and have the server keep a list of IDs it has handled. Creating the ID at sending time doesn't work, because every retry gets a new one.
-
-**What if two technicians update the same job offline?**
-Keep both notes and both sets of photos. For a status, let the first one stand and ask the second person what they want to do.
-
-**Will it sync while the phone is in someone's pocket?**
-Sometimes. Both iPhone and Android limit what a closed app may do, so the crew should be able to see what hasn't been sent.
+Create the ID on the phone when the person taps Save, and have the server keep a list of IDs it has handled. An ID made at sending time doesn't work, because every retry gets a new one.
 
 **Can we add offline later?**
 Yes, but it's harder than starting with it. If you may need it, have the phone create the IDs from day one and keep a version number on each job. Both are cheap early on.
@@ -323,9 +307,9 @@ Often, yes. They save a lot of work. Check how it handles each row in [the table
 
 - We ran everything on December 19, 2026, on one Mac, with Dart 3.14.0. The demo and tests also passed on Dart 3.0.1. We didn't try Windows, Linux, iPhone or Android. Some tests use `chmod`, so they need a Mac or Linux and won't pass as the root user.
 - The phone and the server in the tests both run on the same computer, over a real local connection. Real mobile networks fail in more ways than this.
-- "Phone full" was imitated in code. We didn't fill a disk.
-- We wrote both the code and the tests. Passing them shows these cases work, not that every case does.
-- The job page example was checked by Dart's analyzer, but not run. The parts it calls have tests.
+- "Phone full" is imitated in the tests. We didn't fill a disk.
+- We wrote both the code and the tests. They show that these cases work, not that every case does.
+- The job page example was checked by Dart's analyzer, but not run.
 - The people, jobs and addresses are made up. None of this comes from client work.
 
 **Found a way to lose a note?** [Tell us](CONTRIBUTING.md). That's the most useful report we can get.

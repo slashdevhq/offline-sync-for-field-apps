@@ -392,7 +392,7 @@ void main() {
     same(p.engine.changes.length, 1, 'the screen must not show it');
     p.store.writeBytes = normal;
     await p.restart();
-    same(p.store.unfinishedLine, false, 'the half line was taken out');
+    same(p.store.unfinishedRecords, 0, 'the half line was taken out');
     p.store.writeBytes = (file, bytes) {
       normal(file, bytes.sublist(0, bytes.length ~/ 2));
       throw const FileSystemException('No space left on device');

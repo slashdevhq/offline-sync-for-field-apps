@@ -159,3 +159,9 @@ class Session {
   final String person;
   final String token;
 }
+
+/// New work needs a name. Show the login page and keep the text.
+class NobodySignedIn implements Exception {
+  @override
+  String toString() => 'Nobody is signed in on this phone';
+}
